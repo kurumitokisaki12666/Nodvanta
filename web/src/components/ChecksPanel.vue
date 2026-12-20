@@ -1,0 +1,379 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import MetricChart from './MetricChart.vue'
+
+type ServiceCheck = {
+  id: number
+  name: string
+  kind: string
+  target: string
+  interval_sec: number
+  timeout_sec: number
+  expected_status: number | null
+  keyword: string
+  ssl_warn_days: number
+  public: boolean
+  enabled: boolean
+  last_status: string
+  last_latency_ms: number | null
+  last_ssl_days: number | null
+  last_message: string
+  last_checked_at: number | null
+}
+
+type CheckPoint = {
+  ts: number
+  ok: boolean
+  latency_ms: number
+  status_code: number | null
+  ssl_days_left: number | null
+  message: string
+}
+
+type Incident = {
+  id: number
+  title: string
+  body: string
+  severity: string
+  status: string
+  created_at: string
+  resolved_at: string | null
+}
+
+const props = defineProps<{
+  request: (path: string, init?: RequestInit) => Promise<Response>
+}>()
+
+const emit = defineEmits<{ (e: 'changed'): void }>()
+
+const checks = ref<ServiceCheck[]>([])
+const incidents = ref<Incident[]>([])
+const settings = ref<Record<string, string>>({})
+const selectedCheck = ref<ServiceCheck | null>(null)
+const history = ref<CheckPoint[]>([])
+const msg = ref('')
+const err = ref('')
+
+const checkForm = ref({
+  name: '',
+  kind: 'http',
+  target: '',
+  interval_sec: 60,
+  timeout_sec: 10,
+  expected_status: 200,
+  keyword: '',
+  ssl_warn_days: 14,
+  public: false,
+  enabled: true,
+})
+
+const incForm = ref({
+  title: '',
+  body: '',
+  severity: 'info',
+  status: 'investigating',
+})
+
+const historyTimestamps = computed(() => history.value.map(p => p.ts))
+const latencySeries = computed(() => [
+  { label: 'Latency (ms)', color: '#83e5c0', values: history.value.map(p => p.latency_ms) },
+])
+const lossPercent = computed(() => {
+  if (!history.value.length) return 0
+  const failed = history.value.filter(p => !p.ok).length
+  return (failed / history.value.length) * 100
+})
+
+const fmtMs = (v: number) => `${Math.round(v)} ms`
+
+async function loadAll() {
+  err.value = ''
+  try {
+    const [cr, ir, sr] = await Promise.all([
+      props.request('/api/v1/checks'),
+      props.request('/api/v1/incidents'),
+      props.request('/api/v1/settings'),
+    ])
+    checks.value = (await cr.json()) as ServiceCheck[]
+    incidents.value = (await ir.json()) as Incident[]
+    settings.value = (await sr.json()) as Record<string, string>
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to load service checks'
+  }
+}
+
+async function createCheck() {
+  err.value = ''
+  msg.value = ''
+  try {
+    await props.request('/api/v1/checks', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...checkForm.value,
+        expected_status: checkForm.value.kind === 'http' ? Number(checkForm.value.expected_status) || null : null,
+      }),
+    })
+    checkForm.value.name = ''
+    checkForm.value.target = ''
+    checkForm.value.keyword = ''
+    msg.value = 'Service check created.'
+    await loadAll()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to create check'
+  }
+}
+
+async function runCheck(c: ServiceCheck) {
+  err.value = ''
+  msg.value = ''
+  try {
+    const r = await props.request(`/api/v1/checks/${c.id}/run`, { method: 'POST' })
+    const res = (await r.json()) as CheckPoint
+    msg.value = `${c.name}: ${res.ok ? 'UP' : 'DOWN'} — ${res.message}`
+    await loadAll()
+    if (selectedCheck.value?.id === c.id) {
+      await loadHistory(c)
+    }
+    emit('changed')
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Run failed'
+  }
+}
+
+async function loadHistory(c: ServiceCheck) {
+  selectedCheck.value = c
+  try {
+    const r = await props.request(`/api/v1/checks/${c.id}/history`)
+    history.value = (await r.json()) as CheckPoint[]
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to load check history'
+  }
+}
+
+async function deleteCheck(id: number) {
+  if (!window.confirm('Delete this service check?')) return
+  try {
+    await props.request(`/api/v1/checks/${id}`, { method: 'DELETE' })
+    if (selectedCheck.value?.id === id) selectedCheck.value = null
+    await loadAll()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Delete failed'
+  }
+}
+
+async function toggleSetting(key: string, currentDefault: boolean) {
+  const cur = settings.value[key] !== undefined ? settings.value[key] === 'true' : currentDefault
+  const next = cur ? 'false' : 'true'
+  try {
+    await props.request('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ [key]: next }),
+    })
+    settings.value[key] = next
+    msg.value = `Updated ${key} = ${next}`
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to update setting'
+  }
+}
+
+async function createIncident() {
+  err.value = ''
+  msg.value = ''
+  try {
+    await props.request('/api/v1/incidents', {
+      method: 'POST',
+      body: JSON.stringify(incForm.value),
+    })
+    incForm.value.title = ''
+    incForm.value.body = ''
+    msg.value = 'Status incident published.'
+    await loadAll()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to publish incident'
+  }
+}
+
+async function resolveIncident(inc: Incident) {
+  try {
+    await props.request(`/api/v1/incidents/${inc.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        title: inc.title,
+        body: inc.body,
+        severity: inc.severity,
+        status: 'resolved',
+      }),
+    })
+    await loadAll()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to resolve incident'
+  }
+}
+
+async function deleteIncident(id: number) {
+  if (!window.confirm('Delete this announcement?')) return
+  try {
+    await props.request(`/api/v1/incidents/${id}`, { method: 'DELETE' })
+    await loadAll()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Delete failed'
+  }
+}
+
+onMounted(() => {
+  void loadAll()
+})
+</script>
+
+<template>
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">SERVICE MONITORING <span>·</span> STATUS PAGE</div>
+      <h1>Checks &amp; <em>incidents.</em></h1>
+      <p>HTTP, TCP, Ping (TCP fallback), DNS, and SSL certificate expiry checks with SSRF protection, plus public status page controls.</p>
+    </div>
+    <button class="refresh" @click="loadAll">↻ &nbsp; Refresh</button>
+  </div>
+
+  <p v-if="err" class="notice">{{ err }}</p>
+  <p v-if="msg" class="notice ok">{{ msg }}</p>
+
+  <!-- STATUS PAGE & SSRF SETTINGS -->
+  <section class="panel panel-body">
+    <div class="eyebrow">GLOBAL POLICIES</div>
+    <h2>Public status page &amp; SSRF guard</h2>
+    <div class="policy-row">
+      <button class="nav-pill" :class="{ active: settings.public_status_enabled !== 'false' }" @click="toggleSetting('public_status_enabled', true)">
+        Public Status Page (/status): {{ settings.public_status_enabled !== 'false' ? 'ENABLED' : 'DISABLED' }}
+      </button>
+      <button class="nav-pill" :class="{ active: settings.allow_private_checks === 'true' }" @click="toggleSetting('allow_private_checks', false)">
+        Allow Private/Loopback Targets (SSRF Override): {{ settings.allow_private_checks === 'true' ? 'ALLOWED' : 'BLOCKED (DEFAULT)' }}
+      </button>
+      <a class="nav-pill" href="/status" target="_blank" rel="noopener">Open /status ↗</a>
+    </div>
+  </section>
+
+  <!-- ADD CHECK -->
+  <section class="panel panel-body">
+    <div class="eyebrow">SYNTHETIC CHECKS</div>
+    <h2>Add service check</h2>
+    <form class="sec-form" @submit.prevent="createCheck">
+      <div class="form-grid">
+        <label>Name<input v-model="checkForm.name" required placeholder="Homepage HTTPS / TLS Cert" /></label>
+        <label>
+          Type
+          <select v-model="checkForm.kind">
+            <option value="http">HTTP / HTTPS</option>
+            <option value="tcp">TCP Port</option>
+            <option value="ping">Ping / Latency (TCP fallback)</option>
+            <option value="dns">DNS Resolution</option>
+            <option value="ssl">SSL Certificate Expiry</option>
+          </select>
+        </label>
+        <label>Target<input v-model="checkForm.target" required placeholder="https://example.com or example.com:443" /></label>
+        <label>Interval (sec)<input v-model.number="checkForm.interval_sec" type="number" min="10" /></label>
+        <label v-if="checkForm.kind === 'http'">Expected HTTP status<input v-model.number="checkForm.expected_status" type="number" /></label>
+        <label v-if="checkForm.kind === 'http'">Keyword (optional)<input v-model="checkForm.keyword" placeholder="OK" /></label>
+        <label v-if="checkForm.kind === 'ssl'">SSL warn days<input v-model.number="checkForm.ssl_warn_days" type="number" min="1" /></label>
+      </div>
+      <label class="check"><input v-model="checkForm.public" type="checkbox" /> Display on public status page</label>
+      <button class="add">Create check</button>
+    </form>
+
+    <div v-if="checks.length" class="table-wrap" style="margin-top: 16px">
+      <table>
+        <thead>
+          <tr>
+            <th>NAME</th>
+            <th>TYPE</th>
+            <th>TARGET</th>
+            <th>STATUS</th>
+            <th>LATENCY</th>
+            <th>SSL DAYS</th>
+            <th>MESSAGE</th>
+            <th>ACTIONS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="c in checks" :key="c.id">
+            <td>{{ c.name }} <small v-if="c.public" class="green">[public]</small></td>
+            <td><code>{{ c.kind }}</code></td>
+            <td>{{ c.target }}</td>
+            <td>
+              <span class="status" :class="c.last_status === 'up' ? 'is-online' : 'is-offline'">
+                <i></i>{{ c.last_status }}
+              </span>
+            </td>
+            <td>{{ c.last_latency_ms != null ? `${c.last_latency_ms} ms` : '—' }}</td>
+            <td>{{ c.last_ssl_days != null ? `${c.last_ssl_days} d` : '—' }}</td>
+            <td>{{ c.last_message || '—' }}</td>
+            <td>
+              <button class="mini" @click="runCheck(c)">Run</button>
+              <button class="mini" @click="loadHistory(c)">Chart</button>
+              <button class="mini danger" @click="deleteCheck(c.id)">Delete</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- CHECK LATENCY & LOSS CHART -->
+  <section v-if="selectedCheck" class="panel panel-body">
+    <div class="eyebrow">LATENCY &amp; AVAILABILITY HISTORY</div>
+    <h2>{{ selectedCheck.name }} — Packet/Check Loss: {{ lossPercent.toFixed(1) }}%</h2>
+    <MetricChart
+      :title="`${selectedCheck.name} Latency`"
+      :timestamps="historyTimestamps"
+      :series="latencySeries"
+      :format-value="fmtMs"
+    />
+  </section>
+
+  <!-- STATUS INCIDENTS -->
+  <section class="panel panel-body">
+    <div class="eyebrow">PUBLIC ANNOUNCEMENTS</div>
+    <h2>Maintenance &amp; incident notices</h2>
+    <form class="sec-form" @submit.prevent="createIncident">
+      <div class="form-grid">
+        <label>Title<input v-model="incForm.title" required placeholder="Scheduled network maintenance" /></label>
+        <label>
+          Severity
+          <select v-model="incForm.severity">
+            <option value="info">Maintenance / Info</option>
+            <option value="warning">Degraded</option>
+            <option value="critical">Outage</option>
+          </select>
+        </label>
+      </div>
+      <label>Details<textarea v-model="incForm.body" rows="3" required></textarea></label>
+      <button class="add">Publish notice</button>
+    </form>
+
+    <div v-if="incidents.length" class="table-wrap" style="margin-top: 16px">
+      <table>
+        <thead>
+          <tr>
+            <th>TITLE</th>
+            <th>SEVERITY</th>
+            <th>STATUS</th>
+            <th>CREATED</th>
+            <th>ACTIONS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="inc in incidents" :key="inc.id">
+            <td>{{ inc.title }}</td>
+            <td><code>{{ inc.severity }}</code></td>
+            <td>{{ inc.status }}</td>
+            <td>{{ new Date(inc.created_at).toLocaleString() }}</td>
+            <td>
+              <button v-if="inc.status !== 'resolved'" class="mini" @click="resolveIncident(inc)">Resolve</button>
+              <button class="mini danger" @click="deleteIncident(inc.id)">Delete</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>

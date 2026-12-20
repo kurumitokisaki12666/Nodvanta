@@ -2,9 +2,13 @@
 import { computed, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
+import ChecksPanel from './components/ChecksPanel.vue'
+import PublicStatusView from './components/PublicStatusView.vue'
+import { translate, type Lang } from './i18n'
 
-type Tab = 'nodes' | 'alerts' | 'security' | 'backup'
+type Tab = 'nodes' | 'checks' | 'alerts' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
+type SortKey = 'name' | 'status' | 'cpu' | 'expiry' | 'cost'
 type DiskMount = {
   mount_point: string
   device: string
@@ -128,6 +132,29 @@ const emptyMeta = (): Meta => ({
 })
 
 const tab = ref<Tab>('nodes')
+const isPublicStatusRoute = ref(window.location.pathname === '/status')
+const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
+const theme = ref<'dark' | 'light'>(localStorage.getItem('nodvanta_theme') === 'light' ? 'light' : 'dark')
+const t = (key: string) => translate(lang.value, key)
+
+function toggleLang() {
+  lang.value = lang.value === 'zh' ? 'en' : 'zh'
+  localStorage.setItem('nodvanta_lang', lang.value)
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  localStorage.setItem('nodvanta_theme', theme.value)
+  document.documentElement.dataset.theme = theme.value
+}
+
+// Fleet filters, sorting & region view
+const searchQuery = ref('')
+const filterGroup = ref('')
+const filterTag = ref('')
+const sortBy = ref<SortKey>('name')
+const regionView = ref(false)
+
 const nodes = ref<Node[]>([])
 const alertSummary = ref<AlertSummary>({ active_count: 0, firing_count: 0, acknowledged_count: 0 })
 const sessions = ref<SessionInfo[]>([])
@@ -236,6 +263,97 @@ const nodeStatusLabel = (node: Node) => {
   return online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending'
 }
 const onlineCount = computed(() => nodes.value.filter(online).length)
+
+function monthlyCost(meta: Meta): number {
+  const p = meta.price_amount
+  if (!p || !Number.isFinite(p) || p <= 0) return 0
+  switch ((meta.billing_cycle || 'monthly').trim().toLowerCase()) {
+    case 'daily': return p * 30
+    case 'weekly': return p * 4.3333
+    case 'quarterly': case '3m': return p / 3
+    case 'semiannual': case 'semi-annual': case '6m': return p / 6
+    case 'yearly': case 'annual': case 'annually': case '1y': case '12m': return p / 12
+    case 'biennial': case '2y': case '24m': return p / 24
+    case 'triennial': case '3y': case '36m': return p / 36
+    default: return p
+  }
+}
+
+function daysUntilExpiry(expiresOn: string | null): number | null {
+  if (!expiresOn) return null
+  const ms = Date.parse(`${expiresOn}T00:00:00Z`)
+  if (Number.isNaN(ms)) return null
+  const todayUtc = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+  return Math.round((ms - todayUtc) / 86_400_000)
+}
+
+const monthlyCostSummary = computed(() => {
+  const totals = new Map<string, number>()
+  for (const n of nodes.value) {
+    const mc = monthlyCost(n.metadata)
+    if (mc > 0) {
+      const cur = (n.metadata.currency || 'USD').toUpperCase()
+      totals.set(cur, (totals.get(cur) ?? 0) + mc)
+    }
+  }
+  if (!totals.size) return '—'
+  return Array.from(totals.entries())
+    .map(([cur, sum]) => `${cur} ${sum.toFixed(2)}`)
+    .join(' · ')
+})
+
+const allGroups = computed(() =>
+  Array.from(new Set(nodes.value.map(n => n.metadata.group_name).filter(Boolean))).sort(),
+)
+const allTags = computed(() =>
+  Array.from(new Set(nodes.value.flatMap(n => n.metadata.tags).filter(Boolean))).sort(),
+)
+
+const filteredNodes = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  const list = nodes.value.filter(n => {
+    if (filterGroup.value && n.metadata.group_name !== filterGroup.value) return false
+    if (filterTag.value && !n.metadata.tags.includes(filterTag.value)) return false
+    if (!q) return true
+    const hay = [
+      n.id,
+      n.metadata.name,
+      n.metadata.region,
+      n.metadata.provider,
+      n.metadata.group_name,
+      ...n.metadata.tags,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return hay.includes(q)
+  })
+  return [...list].sort((a, b) => {
+    if (sortBy.value === 'cpu') {
+      return (b.telemetry?.cpu_percent ?? -1) - (a.telemetry?.cpu_percent ?? -1)
+    }
+    if (sortBy.value === 'status') {
+      return Number(online(b)) - Number(online(a))
+    }
+    if (sortBy.value === 'expiry') {
+      return (daysUntilExpiry(a.metadata.expires_on) ?? 99999) - (daysUntilExpiry(b.metadata.expires_on) ?? 99999)
+    }
+    if (sortBy.value === 'cost') {
+      return monthlyCost(b.metadata) - monthlyCost(a.metadata)
+    }
+    return (a.metadata.name || a.id).localeCompare(b.metadata.name || b.id)
+  })
+})
+
+const nodesByRegion = computed(() => {
+  const map = new Map<string, Node[]>()
+  for (const n of filteredNodes.value) {
+    const reg = n.metadata.region || 'Unassigned'
+    const arr = map.get(reg) ?? []
+    arr.push(n)
+    map.set(reg, arr)
+  }
+  return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+})
 const cpuAverage = computed(() => {
   const values = nodes.value.filter(n => online(n) && n.telemetry).map(n => n.telemetry!.cpu_percent)
   return values.length ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(1) : '—'
@@ -554,6 +672,11 @@ async function submitImport() {
 }
 
 onMounted(() => {
+  document.documentElement.dataset.theme = theme.value
+  if (isPublicStatusRoute.value) {
+    loading.value = false
+    return
+  }
   void loadSession()
   window.setInterval(() => {
     now.value = Date.now()
@@ -565,7 +688,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <main v-if="!loggedIn" class="auth-page">
+  <PublicStatusView v-if="isPublicStatusRoute" />
+
+  <main v-else-if="!loggedIn" class="auth-page">
     <form class="auth-card" @submit.prevent="login">
       <div class="brand-mark">N</div>
       <p class="eyebrow">NODVANTA · ADMIN</p>
@@ -586,10 +711,11 @@ onMounted(() => {
     <aside class="rail">
       <div class="brand-mark">N</div>
       <div class="rail-icons">
-        <button type="button" :class="{ active: tab === 'nodes' }" title="Nodes" @click="switchTab('nodes')">▦</button>
-        <button type="button" :class="{ active: tab === 'alerts' }" title="Alerts" @click="switchTab('alerts')">⚠</button>
-        <button type="button" :class="{ active: tab === 'security' }" title="Security & Audit" @click="switchTab('security')">⛨</button>
-        <button type="button" :class="{ active: tab === 'backup' }" title="Backup & Restore" @click="switchTab('backup')">⇪</button>
+        <button type="button" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">▦</button>
+        <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>
+        <button type="button" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">⚠</button>
+        <button type="button" :class="{ active: tab === 'security' }" :title="t('security')" @click="switchTab('security')">⛨</button>
+        <button type="button" :class="{ active: tab === 'backup' }" :title="t('backup')" @click="switchTab('backup')">⇪</button>
       </div>
     </aside>
 
@@ -597,13 +723,17 @@ onMounted(() => {
       <header class="topbar">
         <div class="wordmark">NODVANTA <span>INFRASTRUCTURE</span></div>
         <div class="top-nav">
-          <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">Nodes</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">{{ t('nodes') }}</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'checks' }" @click="switchTab('checks')">{{ t('checks') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'alerts' }" @click="switchTab('alerts')">
-            Alerts<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
+            {{ t('alerts') }}<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
           </button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">Security</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">Backup</button>
-          <button type="button" class="text-button" @click="logout">Sign out</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">{{ t('security') }}</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
+          <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
+          <button type="button" class="text-button" @click="toggleTheme">{{ theme === 'dark' ? t('light') : t('dark') }}</button>
+          <button type="button" class="text-button" @click="toggleLang">{{ lang === 'zh' ? 'EN' : '中文' }}</button>
+          <button type="button" class="text-button" @click="logout">{{ t('signOut') }}</button>
         </div>
       </header>
 
@@ -738,33 +868,33 @@ onMounted(() => {
         <template v-else>
           <div class="page-head">
             <div>
-              <div class="eyebrow">SYSTEM OVERVIEW <span>·</span> LIVE</div>
-              <h1>Your infrastructure, <em>in focus.</em></h1>
-              <p>Securely manage registered probes and current health.</p>
+              <div class="eyebrow">{{ t('overviewEyebrow') }}</div>
+              <h1>{{ t('overviewTitle1') }}<em>{{ t('overviewTitle2') }}</em></h1>
+              <p>{{ t('overviewDesc') }}</p>
             </div>
-            <button class="refresh" @click="refresh">↻ &nbsp; Refresh</button>
+            <button class="refresh" @click="refresh">↻ &nbsp; {{ t('refresh') }}</button>
           </div>
 
           <div class="stats">
             <article class="stat-card">
-              <span>REGISTERED NODES</span>
+              <span>{{ t('registeredNodes') }}</span>
               <strong>{{ nodes.length.toString().padStart(2, '0') }}</strong>
-              <small>Registered with this panel</small>
+              <small>AVG CPU: {{ cpuAverage }}%</small>
             </article>
             <article class="stat-card">
-              <span>CURRENTLY ONLINE</span>
+              <span>{{ t('currentlyOnline') }}</span>
               <strong class="green">{{ onlineCount.toString().padStart(2, '0') }}</strong>
-              <small>Heartbeat in last 90 seconds</small>
+              <small>{{ nodes.length - onlineCount }} offline / pending</small>
             </article>
             <article class="stat-card">
-              <span>ACTIVE ALERTS</span>
+              <span>{{ t('activeAlerts') }}</span>
               <strong :class="alertSummary.firing_count ? 'red' : 'green'">{{ alertSummary.active_count.toString().padStart(2, '0') }}</strong>
               <small>{{ alertSummary.firing_count }} firing · {{ alertSummary.acknowledged_count }} ack</small>
             </article>
             <article class="stat-card">
-              <span>AVG. CPU LOAD</span>
-              <strong>{{ cpuAverage }}<small class="unit">%</small></strong>
-              <small>Online nodes only</small>
+              <span>{{ t('monthlyCost') }}</span>
+              <strong class="cost-val">{{ monthlyCostSummary }}</strong>
+              <small>Normalized from billing cycles</small>
             </article>
           </div>
 
@@ -772,16 +902,60 @@ onMounted(() => {
             <div class="panel-head">
               <div>
                 <div class="eyebrow">YOUR FLEET</div>
-                <h2>Nodes <span>{{ nodes.length }}</span></h2>
+                <h2>{{ t('nodes') }} <span>{{ filteredNodes.length }} / {{ nodes.length }}</span></h2>
               </div>
-              <button class="add" @click="creating = true">＋ Add node</button>
+              <div class="panel-actions">
+                <button type="button" class="nav-pill" @click="regionView = !regionView">
+                  {{ regionView ? t('tableView') : t('regionView') }}
+                </button>
+                <button class="add" @click="creating = true">＋ {{ t('addNode') }}</button>
+              </div>
             </div>
+
+            <div v-if="nodes.length" class="filter-bar">
+              <input v-model="searchQuery" :placeholder="t('searchPlaceholder')" />
+              <select v-model="filterGroup">
+                <option value="">{{ t('allGroups') }}</option>
+                <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
+              </select>
+              <select v-model="filterTag">
+                <option value="">{{ t('allTags') }}</option>
+                <option v-for="tg in allTags" :key="tg" :value="tg">#{{ tg }}</option>
+              </select>
+              <select v-model="sortBy">
+                <option value="name">{{ t('sortName') }}</option>
+                <option value="status">{{ t('sortStatus') }}</option>
+                <option value="cpu">{{ t('sortCpu') }}</option>
+                <option value="expiry">{{ t('sortExpiry') }}</option>
+                <option value="cost">{{ t('sortCost') }}</option>
+              </select>
+            </div>
+
             <div v-if="loading" class="empty">Loading…</div>
             <div v-else-if="!nodes.length" class="empty">
               <div class="empty-orbit">◉</div>
-              <strong>No probes registered.</strong>
-              <span>Add a node to generate its one-time authentication token.</span>
+              <strong>{{ t('noNodes') }}</strong>
+              <span>{{ t('noNodesHint') }}</span>
             </div>
+
+            <!-- REGION VIEW -->
+            <div v-else-if="regionView" class="region-grid">
+              <article v-for="[region, list] in nodesByRegion" :key="region" class="region-card">
+                <div class="region-head">
+                  <strong>{{ region }}</strong>
+                  <span>{{ list.filter(online).length }} / {{ list.length }} online</span>
+                </div>
+                <div v-for="node in list" :key="node.id" class="region-node" @click="openNodeDetail(node)">
+                  <div>
+                    <span class="status" :class="online(node) ? 'is-online' : 'is-offline'"><i></i></span>
+                    <b>{{ node.metadata.name || node.id }}</b>
+                  </div>
+                  <small>{{ node.telemetry ? `CPU ${node.telemetry.cpu_percent.toFixed(0)}%` : '—' }}</small>
+                </div>
+              </article>
+            </div>
+
+            <!-- TABLE VIEW -->
             <div v-else class="table-wrap">
               <table>
                 <thead>
@@ -793,17 +967,20 @@ onMounted(() => {
                     <th>STORAGE</th>
                     <th>NETWORK RATE</th>
                     <th>MONTHLY TRAFFIC</th>
-                    <th>LAST SEEN</th>
+                    <th>EXPIRY / COST</th>
                     <th>ACTIONS</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="node in nodes" :key="node.id">
+                  <tr v-for="node in filteredNodes" :key="node.id">
                     <td class="clickable-cell" @click="openNodeDetail(node)">
                       <b class="node-avatar">{{ (node.telemetry?.hostname || node.id).slice(0, 1).toUpperCase() }}</b>
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
-                        <small>{{ node.metadata.region || node.telemetry?.os_name || 'No heartbeat yet' }} · {{ node.id }}</small>
+                        <small>
+                          {{ node.metadata.region || node.telemetry?.os_name || 'No heartbeat yet' }} · {{ node.id }}
+                          <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
+                        </small>
                       </span>
                     </td>
                     <td>
@@ -824,16 +1001,36 @@ onMounted(() => {
                     <td>
                       <div>{{ node.monthly_traffic ? bytes(node.monthly_traffic.total_bytes) : '0 B' }}</div>
                       <template v-if="node.metadata.traffic_quota_bytes">
-                        <div class="quota-bar"><div class="quota-fill" :style="{ width: `${trafficPercent(node) ?? 0}%` }"></div></div>
+                        <div class="quota-bar">
+                          <div
+                            class="quota-fill"
+                            :class="{ warn: (trafficPercent(node) ?? 0) >= 80 }"
+                            :style="{ width: `${trafficPercent(node) ?? 0}%` }"
+                          ></div>
+                        </div>
                         <small>/ {{ bytes(node.metadata.traffic_quota_bytes) }} ({{ trafficPercent(node)?.toFixed(0) }}%)</small>
                       </template>
                     </td>
-                    <td>{{ age(node.last_seen) }}</td>
                     <td>
-                      <button class="mini" @click="openNodeDetail(node)">Details</button>
-                      <button class="mini" @click="editNode(node)">Edit</button>
-                      <button class="mini" @click="rotate(node)">Rotate</button>
-                      <button class="mini danger" @click="removeNode(node)">Delete</button>
+                      <div v-if="daysUntilExpiry(node.metadata.expires_on) !== null">
+                        <span :class="(daysUntilExpiry(node.metadata.expires_on) ?? 99) <= 7 ? 'red' : ''">
+                          {{
+                            (daysUntilExpiry(node.metadata.expires_on) ?? 0) < 0
+                              ? t('expired')
+                              : `${daysUntilExpiry(node.metadata.expires_on)} ${t('daysLeft')}`
+                          }}
+                        </span>
+                      </div>
+                      <small v-if="monthlyCost(node.metadata) > 0">
+                        {{ node.metadata.currency || 'USD' }} {{ monthlyCost(node.metadata).toFixed(2) }}/mo
+                      </small>
+                      <template v-if="daysUntilExpiry(node.metadata.expires_on) === null && monthlyCost(node.metadata) <= 0">—</template>
+                    </td>
+                    <td>
+                      <button class="mini" @click="openNodeDetail(node)">{{ t('details') }}</button>
+                      <button class="mini" @click="editNode(node)">{{ t('edit') }}</button>
+                      <button class="mini" @click="rotate(node)">{{ t('rotate') }}</button>
+                      <button class="mini danger" @click="removeNode(node)">{{ t('delete') }}</button>
                     </td>
                   </tr>
                 </tbody>
@@ -841,6 +1038,11 @@ onMounted(() => {
             </div>
           </section>
         </template>
+      </template>
+
+      <!-- CHECKS TAB -->
+      <template v-else-if="tab === 'checks'">
+        <ChecksPanel :request="request" @changed="refresh" />
       </template>
 
       <!-- ALERTS TAB -->
@@ -1011,7 +1213,7 @@ onMounted(() => {
           <label>Traffic reset day<input v-model.number="metadata.traffic_reset_day" type="number" min="1" max="31" /></label>
         </div>
         <label>Notes<textarea v-model="metadata.notes" maxlength="2000"></textarea></label>
-        <label class="check"><input v-model="metadata.public" type="checkbox" /> Publicly display this node (status page not implemented)</label>
+        <label class="check"><input v-model="metadata.public" type="checkbox" /> Publicly display this node on /status</label>
         <button class="primary">{{ editingId ? 'Save changes' : 'Create and show token once' }}</button>
       </form>
     </div>

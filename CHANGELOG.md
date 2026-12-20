@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 - 2026-12-20
+- P1.3: Add synthetic service monitoring (`0006_monitors_status.sql`) supporting HTTP (status code, keyword, latency), TCP, Ping (with TCP fallback), DNS, and SSL certificate remaining-days checks using real TLS handshakes; default SSRF protection blocks private/loopback/reserved IPs with configurable override; check failures and recoveries automatically feed into alerts and history.
+- P1.3: Add switchable Public Status Page (`/status` and `/api/v1/public/status`) showing only public nodes, public service checks with uptime/latency/SSL days, and administrator-published maintenance/outage announcements.
+- P1.3: Add expiry countdown badges, monthly normalized cost summary by currency, and traffic quota warning indicators directly from existing `NodeMetadata` fields.
+- P1.3: Add fleet search, group/tag filtering, sorting, region-grouped view, dark/light theme toggle, and Simplified Chinese (`zh-CN`) / English (`en`) interface switcher.
+
 ## 0.3.0 - 2026-12-20
 - P1.2: Add debounced offline state machine (`pending` / `online` / `suspected` / `offline` / recovery) based on heartbeat interval (`0005_alerts_notifications.sql`).
 - P1.2: Add alert rules engine supporting offline, CPU/memory/disk thresholds with sustained duration, monthly traffic quota percentage, and expiry countdown (30/7/3/1 days), with deduplication, cooldown, silence, and recovery notifications.
