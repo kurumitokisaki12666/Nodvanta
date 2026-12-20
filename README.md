@@ -1,48 +1,71 @@
 # Nodvanta
 
-A lightweight server probe and monitoring dashboard for small VPS fleets.
+Lightweight server probes and a self-hosted monitoring dashboard. Version **0.0.1** is in early development; it is not production-ready until the remaining P0/P1 phases are delivered.
 
-**Version:** 0.0.1 · **Status:** early development / not production-ready
+## Current implementation
 
-## What is included
+- Rust agent and Axum/SQLite server.
+- First-start administrator provisioning with Argon2id password hash.
+- HttpOnly/SameSite session cookie and CSRF header for admin writes.
+- Admin node registration, metadata update/delete and one-time bearer token creation/rotation.
+- Authenticated heartbeat endpoint and current fleet overview.
 
-- Rust workspace with a shared telemetry model, a system probe agent, and an Axum API.
-- SQLite storage for the latest state of each node.
-- Vue 3 + TypeScript dashboard that lists nodes and their current resource usage.
+Historical metrics, alerts, checks, static asset embedding, production install automation and public status pages are not implemented yet.
 
-## Quick start
+## Development setup
 
 Requirements: Rust stable and Node.js 20.19+ or 22.12+.
 
-Start the API (binds to loopback by default):
+Start the API from the repository root. Set a strong initial password (12+ characters):
 
 ```sh
-cd src
+export NODVANTA_ADMIN_PASSWORD='replace-with-a-unique-password'
 cargo run -p nodvanta-server
 ```
 
-In another terminal, start the dashboard:
+In another terminal:
 
 ```sh
-cd src/web
-npm install
+cd web
+npm ci
 npm run dev
 ```
 
-Start an agent in another terminal; replace the ID with a unique URL-safe value:
+The API binds to `127.0.0.1:8080` by default, uses `nodvanta.db`, and is proxied by Vite. Open the Vite URL and sign in as `admin` using the password above. Register a node in the UI, copy its bearer token (shown once), then start the agent from the repository root:
 
 ```sh
-cd src
-NODVANTA_SERVER=http://127.0.0.1:8080 NODVANTA_NODE_ID=dev-node cargo run -p nodvanta-agent
+NODVANTA_SERVER=http://127.0.0.1:8080 \
+NODVANTA_NODE_ID=my-vps-01 \
+NODVANTA_NODE_TOKEN='paste-the-node-token' \
+cargo run -p nodvanta-agent
 ```
 
-On PowerShell, use `$env:NODVANTA_SERVER` and `$env:NODVANTA_NODE_ID` to set environment variables before running Cargo.
+The agent supports `NODVANTA_INTERVAL_SECONDS` (minimum 5 seconds, default 30). IDs must be lowercase ASCII letters, digits, hyphens or underscores, start with a letter or digit, and be at most 63 bytes.
 
-The dashboard dev server proxies `/api` requests to `127.0.0.1:8080`. The server stores data in `src/nodvanta.db` by default. Configuration: `NODVANTA_BIND`, `DATABASE_URL`, `NODVANTA_SERVER`, `NODVANTA_NODE_ID`, and `NODVANTA_INTERVAL_SECONDS`.
+PowerShell example:
 
-## Security notice
+```powershell
+$env:NODVANTA_ADMIN_PASSWORD = 'replace-with-a-unique-password'
+cargo run -p nodvanta-server
+```
 
-This is a development scaffold, not a production monitoring service. Heartbeat requests are currently unauthenticated, the agent has no enrollment or credential rotation, and TLS/reverse-proxy hardening is not included. The API binds to `127.0.0.1:8080` by default. **Do not expose it to the public internet** until authentication, TLS, input limits, secure enrollment and operational hardening have been implemented and reviewed.
+## Configuration
+
+Optional TOML file selected by `NODVANTA_CONFIG`:
+
+```toml
+bind = "127.0.0.1:8080"
+database_url = "sqlite://nodvanta.db?mode=rwc"
+secure_cookie = false
+```
+
+Environment variables override file values: `NODVANTA_BIND`, `DATABASE_URL`, `NODVANTA_SECURE_COOKIE`. On first boot only, set `NODVANTA_ADMIN_PASSWORD`; it is used to provision the `admin` account and is not stored in plaintext. Password must be 12–1024 bytes. Changing the environment value after provisioning does not change the existing password.
+
+For a non-loopback bind, set `NODVANTA_SECURE_COOKIE=true` and terminate TLS at a trusted reverse proxy. Do not trust or forward client-supplied `X-Forwarded-For` as an identity signal.
+
+## Security limitations
+
+The heartbeat accepts a per-node bearer token; the database stores only its SHA-256 hash. Login sessions store token hashes and expire after 12 hours. Admin write operations require a CSRF token. P0.1 applies request body and in-memory request/login rate limits. Rate-limit state is process-local, not shared across multiple server instances. No password change/recovery UI, account management, secure node install-command generator, TLS termination, audit log or session revocation UI exists yet. Use the default loopback bind for development; for remote access use TLS and do not expose the service before the remaining security/deployment review.
 
 ## License
 

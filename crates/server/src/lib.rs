@@ -1,0 +1,878 @@
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, Extension, Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+    Json, Router,
+};
+use chrono::{DateTime, Duration, Utc};
+use nodvanta_common::{valid_node_id, NodeMetadata, NodeSnapshot, Telemetry};
+use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+const SESSION_TTL_SECONDS: i64 = 12 * 60 * 60;
+const TOKEN_BUCKET_CAPACITY: f64 = 5.0;
+const TOKEN_BUCKET_REFILL_PER_SECOND: f64 = 1.0 / 60.0;
+const REQUEST_BUCKET_CAPACITY: f64 = 120.0;
+const REQUEST_BUCKET_REFILL_PER_SECOND: f64 = 2.0;
+const MAX_RATE_LIMIT_KEYS: usize = 8192;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: SqlitePool,
+    pub secure_cookie: bool,
+    pub limiter: Arc<Mutex<HashMap<String, Bucket>>>,
+}
+
+#[derive(Clone)]
+pub struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+#[derive(Clone)]
+struct PeerIp(String);
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LoginResponse {
+    csrf_token: String,
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CreatedNode {
+    pub id: String,
+    pub metadata: NodeMetadata,
+    pub token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CreateNode {
+    pub id: String,
+    pub metadata: NodeMetadata,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BootstrapStatus {
+    initialized: bool,
+}
+
+pub async fn connect_and_migrate(database_url: &str) -> anyhow::Result<SqlitePool> {
+    let db = SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect(database_url)
+        .await?;
+    sqlx::migrate!("./migrations").run(&db).await?;
+    Ok(db)
+}
+
+pub async fn bootstrap_admin(db: &SqlitePool, password: &str) -> anyhow::Result<()> {
+    if password.len() < 12 || password.len() > 1024 {
+        anyhow::bail!("NODVANTA_ADMIN_PASSWORD must be 12..=1024 bytes");
+    }
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admins")
+        .fetch_one(db)
+        .await?;
+    if existing == 0 {
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?
+            .to_string();
+        sqlx::query(
+            "INSERT INTO admins(id, username, password_hash, created_at) VALUES(1, 'admin', ?, ?)",
+        )
+        .bind(hash)
+        .bind(Utc::now().to_rfc3339())
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+pub fn router(state: AppState) -> Router {
+    let public = Router::new()
+        .route("/api/health", get(|| async { "ok" }))
+        .route("/api/v1/bootstrap", get(bootstrap_status))
+        .route("/api/v1/auth/login", post(login));
+    let authenticated = Router::new()
+        .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/auth/me", get(me))
+        .route("/api/v1/nodes", get(list_nodes).post(create_node))
+        .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
+        .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_session,
+        ));
+    let heartbeat_router = Router::new()
+        .route("/api/v1/nodes/{id}/heartbeat", post(heartbeat))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_node_token,
+        ));
+    public
+        .merge(authenticated)
+        .merge(heartbeat_router)
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limit_requests,
+        ))
+        .with_state(state)
+}
+
+pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn bootstrap_status(
+    State(state): State<AppState>,
+) -> Result<Json<BootstrapStatus>, StatusCode> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admins")
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(BootstrapStatus {
+        initialized: count > 0,
+    }))
+}
+
+fn random_secret(length: usize) -> String {
+    OsRng
+        .sample_iter(&Alphanumeric)
+        .take(length)
+        .map(char::from)
+        .collect()
+}
+
+fn hash_secret(secret: &str) -> String {
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Json(input): Json<LoginRequest>,
+) -> Result<Response, StatusCode> {
+    if !consume_bucket(
+        &state,
+        &format!("login:{}", peer.0),
+        TOKEN_BUCKET_CAPACITY,
+        TOKEN_BUCKET_REFILL_PER_SECOND,
+    ) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if input.username != "admin" || input.password.len() > 1024 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let row =
+        sqlx::query_as::<_, (String,)>("SELECT password_hash FROM admins WHERE username = 'admin'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let parsed = PasswordHash::new(&row.0).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if Argon2::default()
+        .verify_password(input.password.as_bytes(), &parsed)
+        .is_err()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let token = random_secret(64);
+    let csrf = random_secret(48);
+    let expires = Utc::now() + Duration::seconds(SESSION_TTL_SECONDS);
+    sqlx::query(
+        "INSERT INTO sessions(token_hash, csrf_token, created_at, expires_at) VALUES(?, ?, ?, ?)",
+    )
+    .bind(hash_secret(&token))
+    .bind(&csrf)
+    .bind(Utc::now().timestamp())
+    .bind(expires.timestamp())
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut response = Json(LoginResponse {
+        csrf_token: csrf,
+        expires_at: expires,
+    })
+    .into_response();
+    let secure = if state.secure_cookie { "; Secure" } else { "" };
+    let cookie = format!("nodvanta_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL_SECONDS}{secure}");
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    Ok(response)
+}
+
+fn consume_bucket(state: &AppState, key: &str, capacity: f64, refill: f64) -> bool {
+    let Ok(mut limiter) = state.limiter.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    if !limiter.contains_key(key) && limiter.len() >= MAX_RATE_LIMIT_KEYS {
+        limiter.retain(|_, bucket| now.duration_since(bucket.at).as_secs() < 3600);
+        if limiter.len() >= MAX_RATE_LIMIT_KEYS {
+            return false;
+        }
+    }
+    let bucket = limiter.entry(key.to_owned()).or_insert(Bucket {
+        tokens: capacity,
+        at: now,
+    });
+    bucket.tokens =
+        (bucket.tokens + now.duration_since(bucket.at).as_secs_f64() * refill).min(capacity);
+    bucket.at = now;
+    if bucket.tokens < 1.0 {
+        false
+    } else {
+        bucket.tokens -= 1.0;
+        true
+    }
+}
+
+async fn limit_requests(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_string())
+        .unwrap_or_else(|| "in-process-test".to_owned());
+    if !consume_bucket(
+        &state,
+        &format!("request:{ip}"),
+        REQUEST_BUCKET_CAPACITY,
+        REQUEST_BUCKET_REFILL_PER_SECOND,
+    ) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let mut request = request;
+    request.extensions_mut().insert(PeerIp(ip));
+    Ok(next.run(request).await)
+}
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|part| {
+            let (key, value) = part.trim().split_once('=')?;
+            (key == name).then(|| value.to_owned())
+        })
+}
+
+async fn session(state: &AppState, headers: &HeaderMap) -> Result<(String, String), StatusCode> {
+    let token = cookie_value(headers, "nodvanta_session").ok_or(StatusCode::UNAUTHORIZED)?;
+    let row = sqlx::query_as::<_, (String, i64)>(
+        "SELECT csrf_token, expires_at FROM sessions WHERE token_hash = ?",
+    )
+    .bind(hash_secret(&token))
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+    if row.1 <= Utc::now().timestamp() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok((token, row.0))
+}
+
+async fn require_session(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let (token, csrf) = session(&state, request.headers()).await?;
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        let supplied = request
+            .headers()
+            .get("x-csrf-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if supplied.is_empty() || supplied != csrf {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    let mut response = next.run(request).await;
+    response.extensions_mut().insert(token);
+    Ok(response)
+}
+
+async fn me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<LoginResponse>, StatusCode> {
+    let (_, csrf_token) = session(&state, &headers).await?;
+    let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECONDS);
+    Ok(Json(LoginResponse {
+        csrf_token,
+        expires_at,
+    }))
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    let (token, _) = session(&state, &headers).await?;
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(hash_secret(&token))
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let secure = if state.secure_cookie { "; Secure" } else { "" };
+    let clear_cookie =
+        format!("nodvanta_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}");
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&clear_cookie).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    Ok(response)
+}
+
+async fn create_node(
+    State(state): State<AppState>,
+    Json(input): Json<CreateNode>,
+) -> Result<(StatusCode, Json<CreatedNode>), StatusCode> {
+    if !valid_node_id(&input.id) || input.metadata.validate().is_err() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let token = random_secret(64);
+    let metadata = serde_json::to_string(&input.metadata).map_err(|_| StatusCode::BAD_REQUEST)?;
+    sqlx::query("INSERT INTO nodes(id, metadata, token_hash) VALUES(?, ?, ?)")
+        .bind(&input.id)
+        .bind(metadata)
+        .bind(hash_secret(&token))
+        .execute(&state.db)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|e| e.is_unique_violation())
+            {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedNode {
+            id: input.id,
+            metadata: input.metadata,
+            token,
+        }),
+    ))
+}
+
+async fn update_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(metadata): Json<NodeMetadata>,
+) -> Result<StatusCode, StatusCode> {
+    if !valid_node_id(&id) || metadata.validate().is_err() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let result = sqlx::query("UPDATE nodes SET metadata = ? WHERE id = ?")
+        .bind(serde_json::to_string(&metadata).map_err(|_| StatusCode::BAD_REQUEST)?)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    let result = sqlx::query("DELETE FROM nodes WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rotate_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let token = random_secret(64);
+    let result = sqlx::query(
+        "UPDATE nodes SET token_hash = ?, token_generation = token_generation + 1 WHERE id = ?",
+    )
+    .bind(hash_secret(&token))
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(serde_json::json!({ "token": token })))
+}
+
+async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapshot>>, StatusCode> {
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
+        "SELECT id, metadata, payload, last_seen FROM nodes ORDER BY id",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let nodes = rows
+        .into_iter()
+        .map(|(id, metadata, payload, seen)| {
+            let metadata: NodeMetadata =
+                serde_json::from_str(&metadata).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let telemetry = payload
+                .map(|value| {
+                    serde_json::from_str(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+                })
+                .transpose()?;
+            let last_seen = seen
+                .map(|value| {
+                    DateTime::parse_from_rfc3339(&value)
+                        .map(|date| date.with_timezone(&Utc))
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+                })
+                .transpose()?;
+            Ok(NodeSnapshot {
+                id,
+                metadata,
+                telemetry,
+                last_seen,
+            })
+        })
+        .collect::<Result<Vec<_>, StatusCode>>()?;
+    Ok(Json(nodes))
+}
+
+async fn require_node_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !valid_node_id(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let bearer = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT token_hash FROM nodes WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((Some(expected),)) = row else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if !constant_time_eq(expected.as_bytes(), hash_secret(bearer).as_bytes()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(next.run(request).await)
+}
+
+async fn heartbeat(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(data): Json<Telemetry>,
+) -> Result<StatusCode, StatusCode> {
+    if !valid_node_id(&id) || data.validate().is_err() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let now = Utc::now();
+    let result = sqlx::query("UPDATE nodes SET payload = ?, last_seen = ? WHERE id = ?")
+        .bind(serde_json::to_string(&data).map_err(|_| StatusCode::BAD_REQUEST)?)
+        .bind(now.to_rfc3339())
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::to_bytes, http::Request};
+    use tower::ServiceExt;
+
+    async fn test_app() -> Router {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        router(AppState {
+            db,
+            secure_cookie: true,
+            limiter: Arc::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn migration_upgrades_legacy_nodes_without_accepting_old_heartbeats() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE nodes (id TEXT PRIMARY KEY, payload TEXT NOT NULL, last_seen TEXT NOT NULL)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO nodes(id, payload, last_seen) VALUES('legacy-node', '{}', '2026-12-20T00:00:00Z')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let row: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT token_hash, payload FROM nodes WHERE id='legacy-node'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(row.0.is_none());
+        assert_eq!(row.1.as_deref(), Some("{}"));
+    }
+
+    fn telemetry() -> Telemetry {
+        Telemetry {
+            hostname: "test-node".into(),
+            os_name: "Linux".into(),
+            cpu_percent: 13.0,
+            memory_total_bytes: 1000,
+            memory_used_bytes: 500,
+            disk_total_bytes: 2000,
+            disk_used_bytes: 500,
+            network_rx_bytes: 1,
+            network_tx_bytes: 2,
+            uptime_seconds: 12,
+            observed_at: Utc::now(),
+        }
+    }
+
+    async fn login(app: Router) -> (Router, String, String) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"correct-horse-battery-staple"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("HttpOnly; SameSite=Strict;"));
+        let body: LoginResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        (app, cookie, body.csrf_token)
+    }
+
+    #[tokio::test]
+    async fn bootstrap_and_admin_login_store_argon2_hash() {
+        let app = test_app().await;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/bootstrap")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status: BootstrapStatus =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(status.initialized);
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let row: (String,) = sqlx::query_as("SELECT password_hash FROM admins")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(row.0.starts_with("$argon2id$"));
+        let bad = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn node_register_heartbeat_rejects_unauthorized_and_rotates_token() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+        let metadata = NodeMetadata {
+            name: "Test host".into(),
+            ..Default::default()
+        };
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "node-1".into(),
+                            metadata,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        let no_auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/node-1/heartbeat")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_auth.status(), StatusCode::UNAUTHORIZED);
+        let auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/node-1/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth.status(), StatusCode::ACCEPTED);
+        let rotation = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/node-1/token/rotate")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rotation.status(), StatusCode::OK);
+        let stale = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/node-1/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn registered_node_is_visible_before_first_heartbeat() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "node-pending".into(),
+                            metadata: NodeMetadata {
+                                name: "Pending".into(),
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let listed = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), StatusCode::OK);
+        let nodes: Vec<NodeSnapshot> =
+            serde_json::from_slice(&to_bytes(listed.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].metadata.name, "Pending");
+        assert!(nodes[0].telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn write_requires_csrf_and_validated_metadata() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+        let request = |token: Option<&str>, id: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/nodes")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-csrf-token", token.unwrap_or(""))
+                .body(Body::from(
+                    serde_json::to_vec(&CreateNode {
+                        id: id.into(),
+                        metadata: NodeMetadata::default(),
+                    })
+                    .unwrap(),
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(request(None, "node-2"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            app.oneshot(request(Some(&csrf), "../bad"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[tokio::test]
+    async fn login_limiter_rejects_excess_requests() {
+        let app = test_app().await;
+        let mut last = StatusCode::OK;
+        for _ in 0..6 {
+            last = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status();
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    }
+}

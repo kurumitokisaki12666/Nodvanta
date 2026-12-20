@@ -1,18 +1,18 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    routing::{get, post},
-    Json, Router,
+use nodvanta_server::{bootstrap_admin, connect_and_migrate, serve, AppState};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    env, fs,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
 };
-use chrono::Utc;
-use nodvanta_common::{NodeSnapshot, Telemetry};
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
-use std::{env, net::SocketAddr};
 use tracing_subscriber::EnvFilter;
 
-#[derive(Clone)]
-struct AppState {
-    db: SqlitePool,
+#[derive(Debug, Default, Deserialize)]
+struct FileConfig {
+    bind: Option<String>,
+    database_url: Option<String>,
+    secure_cookie: Option<bool>,
 }
 
 #[tokio::main]
@@ -20,64 +20,48 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
-    let db_url =
-        env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://nodvanta.db?mode=rwc".into());
-    let db = SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect(&db_url)
-        .await?;
-    sqlx::query("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, payload TEXT NOT NULL, last_seen TEXT NOT NULL)").execute(&db).await?;
-    let state = AppState { db };
-    let app = Router::new()
-        .route("/api/health", get(|| async { "ok" }))
-        .route("/api/v1/nodes", get(list_nodes))
-        .route("/api/v1/nodes/{id}/heartbeat", post(heartbeat))
-        .with_state(state);
-    let addr: SocketAddr = env::var("NODVANTA_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8080".into())
-        .parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "Nodvanta API listening");
-    axum::serve(listener, app).await?;
-    Ok(())
-}
-
-async fn heartbeat(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(data): Json<Telemetry>,
-) -> Result<StatusCode, StatusCode> {
-    if id.is_empty() || id.len() > 128 || id.contains('/') {
-        return Err(StatusCode::BAD_REQUEST);
+    let file = env::var("NODVANTA_CONFIG")
+        .ok()
+        .map(fs::read_to_string)
+        .transpose()?
+        .map(|text| toml::from_str::<FileConfig>(&text))
+        .transpose()?
+        .unwrap_or_default();
+    let db_url = env::var("DATABASE_URL")
+        .ok()
+        .or(file.database_url)
+        .unwrap_or_else(|| "sqlite://nodvanta.db?mode=rwc".into());
+    let db = connect_and_migrate(&db_url).await?;
+    if let Ok(password) = env::var("NODVANTA_ADMIN_PASSWORD") {
+        bootstrap_admin(&db, &password).await?;
     }
-    let now = Utc::now();
-    let payload = serde_json::to_string(&data).map_err(|_| StatusCode::BAD_REQUEST)?;
-    sqlx::query("INSERT INTO nodes (id, payload, last_seen) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, last_seen=excluded.last_seen")
-        .bind(id).bind(payload).bind(now.to_rfc3339()).execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(StatusCode::ACCEPTED)
-}
-
-async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapshot>>, StatusCode> {
-    let rows = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, payload, last_seen FROM nodes ORDER BY id",
+    let initialized: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admins")
+        .fetch_one(&db)
+        .await?;
+    if initialized == 0 {
+        anyhow::bail!(
+            "First startup requires NODVANTA_ADMIN_PASSWORD (12+ characters); set it and restart."
+        );
+    }
+    let addr: SocketAddr = env::var("NODVANTA_BIND")
+        .ok()
+        .or(file.bind)
+        .unwrap_or_else(|| "127.0.0.1:8080".into())
+        .parse()?;
+    let secure_cookie = env::var("NODVANTA_SECURE_COOKIE")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(file.secure_cookie.unwrap_or(false));
+    if !addr.ip().is_loopback() && !secure_cookie {
+        anyhow::bail!("Non-loopback bind requires NODVANTA_SECURE_COOKIE=true and TLS termination at a trusted reverse proxy.");
+    }
+    tracing::info!(%addr, "Nodvanta API listening");
+    serve(
+        AppState {
+            db,
+            secure_cookie,
+            limiter: Arc::new(Mutex::new(HashMap::new())),
+        },
+        addr,
     )
-    .fetch_all(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let nodes = rows
-        .into_iter()
-        .map(|(id, payload, seen)| {
-            let telemetry =
-                serde_json::from_str(&payload).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let last_seen = chrono::DateTime::parse_from_rfc3339(&seen)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                .with_timezone(&Utc);
-            Ok(NodeSnapshot {
-                id,
-                telemetry,
-                last_seen,
-            })
-        })
-        .collect::<Result<Vec<_>, StatusCode>>()?;
-    Ok(Json(nodes))
 }

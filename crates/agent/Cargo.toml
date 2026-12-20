@@ -9,6 +9,7 @@ anyhow.workspace = true
 chrono.workspace = true
 nodvanta-common = { path = "../common" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 tokio.workspace = true
