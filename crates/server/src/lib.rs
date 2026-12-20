@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod metrics;
 pub mod security;
 
 use argon2::{
@@ -210,6 +211,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
+        .route("/api/v1/nodes/{id}/metrics", get(metrics::get_node_metrics))
         .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -305,6 +307,16 @@ fn serve_embedded_file(method: &Method, relative: &str) -> Response {
 }
 
 pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
+    let cleanup_db = state.db.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
+        loop {
+            interval.tick().await;
+            if let Err(err) = metrics::cleanup_expired_metrics(&cleanup_db, Utc::now()).await {
+                tracing::warn!(%err, "failed to clean expired metrics");
+            }
+        }
+    });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(
         listener,
@@ -675,6 +687,18 @@ async fn delete_node(
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    let _ = sqlx::query("DELETE FROM node_metrics_raw WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM node_metrics_rollup WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM node_traffic_monthly WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
     let _ = record_audit(
         &state.db,
         "admin",
@@ -723,11 +747,20 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let nodes = rows
+    let mut parsed_rows = Vec::with_capacity(rows.len());
+    let mut meta_pairs = Vec::with_capacity(rows.len());
+    for (id, metadata_str, payload, seen) in rows {
+        let metadata: NodeMetadata =
+            serde_json::from_str(&metadata_str).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        meta_pairs.push((id.clone(), metadata.clone()));
+        parsed_rows.push((id, metadata, payload, seen));
+    }
+    let traffic_map = metrics::load_monthly_traffic_map(&state.db, &meta_pairs, Utc::now())
+        .await
+        .unwrap_or_default();
+    let nodes = parsed_rows
         .into_iter()
         .map(|(id, metadata, payload, seen)| {
-            let metadata: NodeMetadata =
-                serde_json::from_str(&metadata).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let telemetry = payload
                 .map(|value| {
                     serde_json::from_str(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
@@ -740,11 +773,13 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
                 })
                 .transpose()?;
+            let monthly_traffic = traffic_map.get(&id).cloned();
             Ok(NodeSnapshot {
                 id,
                 metadata,
                 telemetry,
                 last_seen,
+                monthly_traffic,
             })
         })
         .collect::<Result<Vec<_>, StatusCode>>()?;
@@ -790,15 +825,28 @@ async fn heartbeat(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let now = Utc::now();
+    let meta_row: Option<(String,)> = sqlx::query_as("SELECT metadata FROM nodes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((meta_json,)) = meta_row else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    let metadata: NodeMetadata = serde_json::from_str(&meta_json).unwrap_or_default();
     let result = sqlx::query("UPDATE nodes SET payload = ?, last_seen = ? WHERE id = ?")
         .bind(serde_json::to_string(&data).map_err(|_| StatusCode::BAD_REQUEST)?)
         .bind(now.to_rfc3339())
-        .bind(id)
+        .bind(&id)
         .execute(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::UNAUTHORIZED);
+    }
+    if let Err(err) = metrics::record_telemetry_sample(&state.db, &id, &metadata, &data, now).await
+    {
+        tracing::warn!(node_id = %id, %err, "failed to record telemetry history");
     }
     Ok(StatusCode::ACCEPTED)
 }
@@ -871,6 +919,22 @@ mod tests {
             network_tx_bytes: 2,
             uptime_seconds: 12,
             observed_at: Utc::now(),
+            cpu_cores: vec![10.0, 16.0],
+            load_avg: Some([0.2, 0.3, 0.4]),
+            swap_total_bytes: 500,
+            swap_used_bytes: 100,
+            disks: vec![],
+            network_rx_bps: 1024,
+            network_tx_bps: 2048,
+            disk_read_bps: 512,
+            disk_write_bps: 256,
+            process_count: 55,
+            temperature_celsius: Some(42.0),
+            ipv4: Some("198.51.100.2".into()),
+            ipv6: None,
+            kernel_version: "6.8.0".into(),
+            arch: "x86_64".into(),
+            agent_version: "0.2.0".into(),
         }
     }
 
@@ -1617,5 +1681,123 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining_sessions, 0);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_records_history_rollups_and_monthly_traffic() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "hist-01".into(),
+                            metadata: NodeMetadata {
+                                name: "History Node".into(),
+                                traffic_quota_bytes: Some(1_000_000),
+                                traffic_reset_day: Some(1),
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(create_resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+
+        let mut hb1 = telemetry();
+        hb1.cpu_percent = 20.0;
+        hb1.network_rx_bytes = 10_000;
+        hb1.network_tx_bytes = 20_000;
+        let mut hb2 = telemetry();
+        hb2.cpu_percent = 40.0;
+        hb2.network_rx_bytes = 15_000;
+        hb2.network_tx_bytes = 30_000;
+
+        for hb in [&hb1, &hb2] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/nodes/hist-01/heartbeat")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(serde_json::to_vec(hb).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        }
+
+        let raw_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes/hist-01/metrics?range=1h")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::OK);
+        let series: metrics::MetricsSeries =
+            serde_json::from_slice(&to_bytes(raw_resp.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(series.points.len(), 2);
+
+        let rollup_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes/hist-01/metrics?range=24h")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rollup_resp.status(), StatusCode::OK);
+        let rollup: metrics::MetricsSeries =
+            serde_json::from_slice(&to_bytes(rollup_resp.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(rollup.bucket_seconds, 300);
+        assert!(!rollup.points.is_empty());
+        assert!((rollup.points[0].cpu_percent - 30.0).abs() < 0.1);
+        assert!((rollup.points[0].cpu_max - 40.0).abs() < 0.1);
+
+        let list_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let nodes: Vec<NodeSnapshot> =
+            serde_json::from_slice(&to_bytes(list_resp.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        let traffic = nodes[0].monthly_traffic.as_ref().unwrap();
+        assert_eq!(traffic.rx_bytes, 5_000);
+        assert_eq!(traffic.tx_bytes, 10_000);
+        assert_eq!(traffic.total_bytes, 15_000);
     }
 }

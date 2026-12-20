@@ -1,6 +1,23 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiskMountTelemetry {
+    pub mount_point: String,
+    pub device: String,
+    pub fs_type: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MonthlyTrafficSummary {
+    pub period_start: DateTime<Utc>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Telemetry {
     pub hostname: String,
@@ -14,6 +31,39 @@ pub struct Telemetry {
     pub network_tx_bytes: u64,
     pub uptime_seconds: u64,
     pub observed_at: DateTime<Utc>,
+
+    #[serde(default)]
+    pub cpu_cores: Vec<f32>,
+    #[serde(default)]
+    pub load_avg: Option<[f64; 3]>,
+    #[serde(default)]
+    pub swap_total_bytes: u64,
+    #[serde(default)]
+    pub swap_used_bytes: u64,
+    #[serde(default)]
+    pub disks: Vec<DiskMountTelemetry>,
+    #[serde(default)]
+    pub network_rx_bps: u64,
+    #[serde(default)]
+    pub network_tx_bps: u64,
+    #[serde(default)]
+    pub disk_read_bps: u64,
+    #[serde(default)]
+    pub disk_write_bps: u64,
+    #[serde(default)]
+    pub process_count: u32,
+    #[serde(default)]
+    pub temperature_celsius: Option<f32>,
+    #[serde(default)]
+    pub ipv4: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<String>,
+    #[serde(default)]
+    pub kernel_version: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub agent_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +72,8 @@ pub struct NodeSnapshot {
     pub metadata: NodeMetadata,
     pub telemetry: Option<Telemetry>,
     pub last_seen: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub monthly_traffic: Option<MonthlyTrafficSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,11 +164,61 @@ impl Telemetry {
         if !self.cpu_percent.is_finite() || !(0.0..=100.0).contains(&self.cpu_percent) {
             return Err("cpu_percent");
         }
+        if self.cpu_cores.len() > 1024
+            || self
+                .cpu_cores
+                .iter()
+                .any(|c| !c.is_finite() || !(0.0..=100.0).contains(c))
+        {
+            return Err("cpu_cores");
+        }
+        if let Some(load) = self.load_avg {
+            if load.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err("load_avg");
+            }
+        }
         if self.memory_used_bytes > self.memory_total_bytes {
             return Err("memory_used_bytes");
         }
+        if self.swap_used_bytes > self.swap_total_bytes {
+            return Err("swap_used_bytes");
+        }
         if self.disk_used_bytes > self.disk_total_bytes {
             return Err("disk_used_bytes");
+        }
+        if self.disks.len() > 128
+            || self.disks.iter().any(|d| {
+                d.used_bytes > d.total_bytes
+                    || d.mount_point.len() > 255
+                    || d.device.len() > 255
+                    || d.fs_type.len() > 64
+                    || d.mount_point.chars().any(char::is_control)
+                    || d.device.chars().any(char::is_control)
+                    || d.fs_type.chars().any(char::is_control)
+            })
+        {
+            return Err("disks");
+        }
+        if let Some(temp) = self.temperature_celsius {
+            if !temp.is_finite() || !(-60.0..=200.0).contains(&temp) {
+                return Err("temperature_celsius");
+            }
+        }
+        for (field, value, max) in [
+            ("kernel_version", self.kernel_version.as_str(), 128),
+            ("arch", self.arch.as_str(), 64),
+            ("agent_version", self.agent_version.as_str(), 64),
+        ] {
+            if value.len() > max || value.chars().any(char::is_control) {
+                return Err(field);
+            }
+        }
+        for (field, opt) in [("ipv4", &self.ipv4), ("ipv6", &self.ipv6)] {
+            if let Some(ip) = opt {
+                if ip.len() > 64 || ip.chars().any(char::is_control) {
+                    return Err(field);
+                }
+            }
         }
         Ok(())
     }
@@ -139,6 +241,28 @@ mod tests {
             network_tx_bytes: 0,
             uptime_seconds: 10,
             observed_at: Utc::now(),
+            cpu_cores: vec![20.0, 30.0],
+            load_avg: Some([0.5, 0.4, 0.3]),
+            swap_total_bytes: 512,
+            swap_used_bytes: 128,
+            disks: vec![DiskMountTelemetry {
+                mount_point: "/".into(),
+                device: "/dev/vda1".into(),
+                fs_type: "ext4".into(),
+                total_bytes: 4096,
+                used_bytes: 1024,
+            }],
+            network_rx_bps: 100,
+            network_tx_bps: 200,
+            disk_read_bps: 300,
+            disk_write_bps: 400,
+            process_count: 42,
+            temperature_celsius: Some(45.5),
+            ipv4: Some("203.0.113.10".into()),
+            ipv6: None,
+            kernel_version: "6.8.0".into(),
+            arch: "x86_64".into(),
+            agent_version: "0.2.0".into(),
         }
     }
 
@@ -160,6 +284,33 @@ mod tests {
         let mut bad_memory = sample();
         bad_memory.memory_used_bytes = bad_memory.memory_total_bytes + 1;
         assert_eq!(bad_memory.validate(), Err("memory_used_bytes"));
+        let mut bad_swap = sample();
+        bad_swap.swap_used_bytes = bad_swap.swap_total_bytes + 1;
+        assert_eq!(bad_swap.validate(), Err("swap_used_bytes"));
+        let mut bad_temp = sample();
+        bad_temp.temperature_celsius = Some(500.0);
+        assert_eq!(bad_temp.validate(), Err("temperature_celsius"));
+    }
+
+    #[test]
+    fn legacy_telemetry_json_deserializes_with_defaults() {
+        let legacy = r#"{
+            "hostname":"old-node",
+            "os_name":"Linux",
+            "cpu_percent":12.5,
+            "memory_total_bytes":1000,
+            "memory_used_bytes":400,
+            "disk_total_bytes":2000,
+            "disk_used_bytes":500,
+            "network_rx_bytes":10,
+            "network_tx_bytes":20,
+            "uptime_seconds":60,
+            "observed_at":"2026-12-20T00:00:00Z"
+        }"#;
+        let parsed: Telemetry = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.validate().is_ok());
+        assert!(parsed.cpu_cores.is_empty());
+        assert!(parsed.temperature_celsius.is_none());
     }
 
     #[test]
