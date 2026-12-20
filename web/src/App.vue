@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
+import AlertsPanel from './components/AlertsPanel.vue'
 
-type Tab = 'nodes' | 'security' | 'backup'
+type Tab = 'nodes' | 'alerts' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
 type DiskMount = {
   mount_point: string
@@ -66,7 +67,9 @@ type Node = {
   telemetry: null | Telemetry
   last_seen: string | null
   monthly_traffic?: MonthlyTraffic | null
+  status?: string
 }
+type AlertSummary = { active_count: number; firing_count: number; acknowledged_count: number }
 type MetricPoint = {
   ts: number
   cpu_percent: number
@@ -126,6 +129,7 @@ const emptyMeta = (): Meta => ({
 
 const tab = ref<Tab>('nodes')
 const nodes = ref<Node[]>([])
+const alertSummary = ref<AlertSummary>({ active_count: 0, firing_count: 0, acknowledged_count: 0 })
 const sessions = ref<SessionInfo[]>([])
 const auditLogs = ref<AuditEntry[]>([])
 const csrf = ref('')
@@ -222,7 +226,15 @@ function setMetricRange(range: TimeRange) {
   void loadNodeMetrics()
 }
 
-const online = (node: Node) => !!node.last_seen && now.value - Date.parse(node.last_seen) < 90_000
+const online = (node: Node) =>
+  node.status ? node.status === 'online' : !!node.last_seen && now.value - Date.parse(node.last_seen) < 90_000
+const nodeStatusLabel = (node: Node) => {
+  if (node.status === 'online') return 'Online'
+  if (node.status === 'suspected') return 'Suspected'
+  if (node.status === 'offline') return 'Offline'
+  if (node.status === 'pending') return 'Pending'
+  return online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending'
+}
 const onlineCount = computed(() => nodes.value.filter(online).length)
 const cpuAverage = computed(() => {
   const values = nodes.value.filter(n => online(n) && n.telemetry).map(n => n.telemetry!.cpu_percent)
@@ -317,8 +329,9 @@ async function logout() {
 async function refresh() {
   if (!loggedIn.value) return
   try {
-    const r = await request('/api/v1/nodes')
-    nodes.value = (await r.json()) as Node[]
+    const [nr, ar] = await Promise.all([request('/api/v1/nodes'), request('/api/v1/alerts/summary')])
+    nodes.value = (await nr.json()) as Node[]
+    alertSummary.value = (await ar.json()) as AlertSummary
     if (tab.value === 'security') {
       await loadSecurityData()
     } else if (tab.value === 'nodes' && selectedNodeId.value) {
@@ -574,6 +587,7 @@ onMounted(() => {
       <div class="brand-mark">N</div>
       <div class="rail-icons">
         <button type="button" :class="{ active: tab === 'nodes' }" title="Nodes" @click="switchTab('nodes')">▦</button>
+        <button type="button" :class="{ active: tab === 'alerts' }" title="Alerts" @click="switchTab('alerts')">⚠</button>
         <button type="button" :class="{ active: tab === 'security' }" title="Security & Audit" @click="switchTab('security')">⛨</button>
         <button type="button" :class="{ active: tab === 'backup' }" title="Backup & Restore" @click="switchTab('backup')">⇪</button>
       </div>
@@ -584,6 +598,9 @@ onMounted(() => {
         <div class="wordmark">NODVANTA <span>INFRASTRUCTURE</span></div>
         <div class="top-nav">
           <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">Nodes</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'alerts' }" @click="switchTab('alerts')">
+            Alerts<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
+          </button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">Security</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">Backup</button>
           <button type="button" class="text-button" @click="logout">Sign out</button>
@@ -741,8 +758,8 @@ onMounted(() => {
             </article>
             <article class="stat-card">
               <span>ACTIVE ALERTS</span>
-              <strong>—</strong>
-              <small>Alert rules are not implemented</small>
+              <strong :class="alertSummary.firing_count ? 'red' : 'green'">{{ alertSummary.active_count.toString().padStart(2, '0') }}</strong>
+              <small>{{ alertSummary.firing_count }} firing · {{ alertSummary.acknowledged_count }} ack</small>
             </article>
             <article class="stat-card">
               <span>AVG. CPU LOAD</span>
@@ -791,7 +808,7 @@ onMounted(() => {
                     </td>
                     <td>
                       <span class="status" :class="online(node) ? 'is-online' : 'is-offline'">
-                        <i></i>{{ online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending' }}
+                        <i></i>{{ nodeStatusLabel(node) }}
                       </span>
                     </td>
                     <td>{{ node.telemetry ? `${node.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</td>
@@ -824,6 +841,11 @@ onMounted(() => {
             </div>
           </section>
         </template>
+      </template>
+
+      <!-- ALERTS TAB -->
+      <template v-else-if="tab === 'alerts'">
+        <AlertsPanel :request="request" :node-ids="nodes.map(n => n.id)" @changed="refresh" />
       </template>
 
       <!-- SECURITY TAB -->

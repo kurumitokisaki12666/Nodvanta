@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 - 2026-12-20
+- P1.2: Add debounced offline state machine (`pending` / `online` / `suspected` / `offline` / recovery) based on heartbeat interval (`0005_alerts_notifications.sql`).
+- P1.2: Add alert rules engine supporting offline, CPU/memory/disk thresholds with sustained duration, monthly traffic quota percentage, and expiry countdown (30/7/3/1 days), with deduplication, cooldown, silence, and recovery notifications.
+- P1.2: Add extensible notification channels (Telegram Bot, SMTP Email, Generic Webhook) with secret redaction, delivery logging, exponential retry, and panel test-send.
+- P1.2: Add Alerts UI (incident feed with Ack/Silence, rule builder, channel management) and connect top-level Active Alerts counter to live database counts.
+
 ## 0.2.0 - 2026-12-20
 - P1.1: Extend agent telemetry with per-core CPU, load average, swap, deduplicated per-mountpoint disks (skipping bind mounts and pseudo filesystems), real-time network RX/TX rates, Linux `/proc/diskstats` disk I/O rates, process count, temperature (shown as Unknown when unavailable), IPv4/IPv6, kernel version, architecture, and agent version.
 - P1.1: Optimize agent footprint by removing per-cycle `System::refresh_all()` in favor of targeted CPU/memory/disk/network refreshes and lightweight `/proc` process counting.
