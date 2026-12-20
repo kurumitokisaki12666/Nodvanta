@@ -29,8 +29,8 @@ function persist() {
   }
 }
 
-export function getNodeSanwangVer(nodeId: string): SanwangIpVer {
-  return nodeSanwangVer.value[nodeId] ?? 'v4'
+export function getNodeSanwangVer(nodeId: string, fallback: SanwangIpVer = 'v4'): SanwangIpVer {
+  return nodeSanwangVer.value[nodeId] ?? fallback
 }
 
 export function setNodeSanwangVer(nodeId: string, ver: SanwangIpVer) {

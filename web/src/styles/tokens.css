@@ -42,8 +42,23 @@
 
   --radius-sm: 6px;
   --radius-md: 8px;
+  --base-font-size: 13px;
+  --content-max-width: 1360px;
+  --row-pad-y: 12px;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-density="compact"] {
+  --row-pad-y: 7px;
+}
+
+:root[data-density="normal"] {
+  --row-pad-y: 12px;
+}
+
+:root[data-density="comfortable"] {
+  --row-pad-y: 18px;
 }
 
 :root[data-theme="light"] {
@@ -109,5 +124,70 @@
   --track-bg: #222029;
 }
 
+:root[data-theme="black"] {
+  color-scheme: dark;
+  --bg-base: #000000;
+  --surface: #0b0d11;
+  --surface-subtle: #06080b;
+  --surface-hover: #12161d;
+  --input-bg: #050608;
+
+  --border: #1b2029;
+  --border-strong: #2c3340;
+
+  --text-primary: #f0f4f8;
+  --text-secondary: #b4bdc8;
+  --text-muted: #76808c;
+
+  --accent: #3fb950;
+  --accent-muted: rgba(63, 185, 80, 0.14);
+  --accent-border: rgba(63, 185, 80, 0.4);
+
+  --spark-secondary: #8b949e;
+
+  --warn: #d29922;
+  --warn-muted: rgba(210, 153, 34, 0.15);
+  --danger: #f85149;
+  --danger-muted: rgba(248, 81, 73, 0.16);
+
+  --bar-normal: #6e7681;
+  --bar-cpu: #3fb950;
+  --track-bg: #161b22;
+}
+
 :root[data-theme="frost"] {color-scheme:dark;--bg-base:#111c24;--surface:#1a2b37;--input-bg:#0f1922;--accent:#7ed4d9;--surface-hover:#223645}
 [data-theme="frost"] :is(.status-topbar,.topbar,.fold.open) {background:rgba(34,54,69,.68);backdrop-filter:blur(14px)}
+
+/* Global custom background image + blur + protective readability overlay */
+body.has-custom-bg {
+  background: transparent;
+}
+body.has-custom-bg::before {
+  content: "";
+  position: fixed;
+  inset: -24px;
+  z-index: -2;
+  background-image: var(--app-bg-image);
+  background-size: var(--app-bg-size, cover);
+  background-repeat: var(--app-bg-repeat, no-repeat);
+  background-position: var(--app-bg-pos, center center);
+  filter: blur(var(--app-bg-blur, 6px));
+  pointer-events: none;
+}
+body.has-custom-bg::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--app-bg-overlay, rgba(10, 12, 16, 0.72));
+  pointer-events: none;
+}
+body.has-custom-bg .status-page,
+body.has-custom-bg .shell,
+body.has-custom-bg .content,
+body.has-custom-bg .auth-page {
+  background: transparent;
+}
+body.has-custom-bg :is(.panel, .status-topbar, .topbar, .node-row, .mcard, .fold-inner, .admin-expand-inner, .auth-card, .rail) {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}

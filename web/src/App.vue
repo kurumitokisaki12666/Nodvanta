@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {applyTheme,builtins,packs,loadThemes} from "./themes"
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
@@ -8,6 +8,14 @@ import PublicStatusView from './components/PublicStatusView.vue'
 import OtpPanel from "./components/OtpPanel.vue"
 import ToolsPanel from './components/ToolsPanel.vue'
 import LedgerPanel from './components/LedgerPanel.vue'
+import AppearancePanel from './components/AppearancePanel.vue'
+import {
+  appearanceConfig,
+  applyAppearance,
+  loadPublicAppearance,
+  resolveBaseTheme,
+  type AppearanceConfig,
+} from './appearance'
 import {
   currentLang,
   formatAgo,
@@ -26,7 +34,7 @@ import {
 import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
 import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
 
-type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
+type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'appearance' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
 type SortKey = 'name' | 'status' | 'cpu' | 'expiry' | 'cost'
 type DiskMount = {
@@ -277,45 +285,96 @@ const importJson = ref('')
 const importBusy = ref(false)
 const importResult = ref<ImportResult | null>(null)
 
-// Node detail & charts state
-const selectedNodeId = ref<string | null>(null)
-const metricRange = ref<TimeRange>('1h')
-const metricsSeries = ref<MetricsSeries | null>(null)
-const metricsLoading = ref(false)
+// Node inline multi-expand & per-node charts state
+const ADMIN_EXPAND_KEY = 'nodvanta_admin_expanded'
+function loadAdminExpanded(): Set<string> {
+  try {
+    const raw = localStorage.getItem(ADMIN_EXPAND_KEY)
+    if (!raw) return new Set()
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === 'string')) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+const expandedAdminIds = ref<Set<string>>(loadAdminExpanded())
+const rangeByNode = ref<Record<string, TimeRange>>({})
+const metricsByNode = ref<Record<string, MetricsSeries>>({})
+const sanwangByNode = ref<Record<string, SanwangSeries>>({})
 
-const selectedNode = computed(() => nodes.value.find(n => n.id === selectedNodeId.value) ?? null)
-const chartTimestamps = computed(() => metricsSeries.value?.points.map(p => p.ts) ?? [])
-const cpuChartSeries = computed(() => [
-  { label: t('chartCpuUsageSeries'), color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.cpu_percent) ?? [] },
-])
-const memChartSeries = computed(() => [
-  {
-    label: t('chartMemUsageSeries'),
-    color: '#6bb8ff',
-    values:
-      metricsSeries.value?.points.map(p =>
-        p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : 0,
-      ) ?? [],
-  },
-])
-const ioSeries = computed(() => [
-  { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: metricsSeries.value?.points.map(p => p.io_read) ?? [] },
-  { label: t('chartDiskWriteSeries'), color: 'var(--text-secondary)', values: metricsSeries.value?.points.map(p => p.io_write) ?? [] },
-])
-const diskChartSeries = computed(() => [
-  {
-    label: t('chartDiskUsageSeries'),
-    color: '#f2b880',
-    values:
-      metricsSeries.value?.points.map(p =>
-        p.disk_total_bytes > 0 ? (p.disk_used_bytes / p.disk_total_bytes) * 100 : 0,
-      ) ?? [],
-  },
-])
-const netChartSeries = computed(() => [
-  { label: t('chartNetRxSeries'), color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.net_rx_bps) ?? [] },
-  { label: t('chartNetTxSeries'), color: '#c49bff', values: metricsSeries.value?.points.map(p => p.net_tx_bps) ?? [] },
-])
+function persistAdminExpanded() {
+  try {
+    localStorage.setItem(ADMIN_EXPAND_KEY, JSON.stringify(Array.from(expandedAdminIds.value)))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const nodeRange = (id: string): TimeRange => rangeByNode.value[id] ?? '1h'
+
+function buildAdminNodeCharts(id: string) {
+  const m = metricsByNode.value[id]
+  const pts = m?.points ?? []
+  const timestamps = pts.map(p => p.ts)
+  const s = sanwangByNode.value[id]
+  const useV6 = getNodeSanwangVer(id) === 'v6'
+  const ctArr = useV6 ? (s?.ct_v6 ?? []) : (s?.ct ?? [])
+  const cuArr = useV6 ? (s?.cu_v6 ?? []) : (s?.cu ?? [])
+  const cmArr = useV6 ? (s?.cm_v6 ?? []) : (s?.cm ?? [])
+  const swTsSet = new Set<number>()
+  for (const p of [...ctArr, ...cuArr, ...cmArr]) swTsSet.add(p.ts)
+  const swTimestamps = Array.from(swTsSet).sort((a, b) => a - b)
+  const pickSw = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
+    const map = new Map<number, number>()
+    for (const p of arr) map.set(p.ts, key === 'avg_ms' ? (p.avg_ms ?? 0) : p.loss_percent)
+    return swTimestamps.map(ts => map.get(ts) ?? 0)
+  }
+  return {
+    timestamps,
+    cpu: [{ label: t('chartCpuUsageSeries'), color: '#83e5c0', values: pts.map(p => p.cpu_percent) }],
+    mem: [
+      {
+        label: t('chartMemUsageSeries'),
+        color: '#6bb8ff',
+        values: pts.map(p => (p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : 0)),
+      },
+    ],
+    net: [
+      { label: t('chartNetRxSeries'), color: '#83e5c0', values: pts.map(p => p.net_rx_bps) },
+      { label: t('chartNetTxSeries'), color: '#c49bff', values: pts.map(p => p.net_tx_bps) },
+    ],
+    io: [
+      { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: pts.map(p => p.io_read) },
+      { label: t('chartDiskWriteSeries'), color: 'var(--text-secondary)', values: pts.map(p => p.io_write) },
+    ],
+    disk: [
+      {
+        label: t('chartDiskUsageSeries'),
+        color: '#f2b880',
+        values: pts.map(p => (p.disk_total_bytes > 0 ? (p.disk_used_bytes / p.disk_total_bytes) * 100 : 0)),
+      },
+    ],
+    swTimestamps,
+    swLatency: [
+      { label: t('carrierCtMs'), color: '#22c55e', values: pickSw(ctArr, 'avg_ms') },
+      { label: t('carrierCuMs'), color: '#60a5fa', values: pickSw(cuArr, 'avg_ms') },
+      { label: t('carrierCmMs'), color: '#f59e0b', values: pickSw(cmArr, 'avg_ms') },
+    ],
+    swLoss: [
+      { label: t('carrierCtLoss'), color: '#22c55e', values: pickSw(ctArr, 'loss_percent') },
+      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickSw(cuArr, 'loss_percent') },
+      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickSw(cmArr, 'loss_percent') },
+    ],
+  }
+}
+
+const adminChartsMap = computed(() => {
+  const out: Record<string, ReturnType<typeof buildAdminNodeCharts>> = {}
+  for (const id of expandedAdminIds.value) {
+    out[id] = buildAdminNodeCharts(id)
+  }
+  return out
+})
 
 const rate = (bps: number) => `${bytes(bps)}/s`
 const pct = (v: number) => `${v.toFixed(1)}%`
@@ -354,61 +413,51 @@ const nodeIpStackLabel = (node: Node) => {
   return ''
 }
 
-function syncAdminNodeQuery(id: string | null) {
-  const url = new URL(window.location.href)
-  if (id) url.searchParams.set('node', id)
-  else url.searchParams.delete('node')
-  window.history.replaceState({}, '', url.toString())
-}
-
-const selectedNodeIndex = computed(() =>
-  selectedNodeId.value ? filteredNodes.value.findIndex(n => n.id === selectedNodeId.value) : -1,
-)
-
-async function openNodeDetail(node: Node) {
-  selectedNodeId.value = node.id
-  syncAdminNodeQuery(node.id)
-  await loadNodeMetrics()
-}
-
-function closeNodeDetail() {
-  selectedNodeId.value = null
-  syncAdminNodeQuery(null)
-}
-
-function stepAdminNode(delta: -1 | 1) {
-  const list = filteredNodes.value
-  if (!list.length) return
-  const idx = selectedNodeIndex.value
-  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length
-  const target = list[nextIdx]
-  if (target) void openNodeDetail(target)
-}
-
-function onAdminKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && selectedNodeId.value && !creating.value && !createdToken.value) {
-    closeNodeDetail()
-  }
-}
-
-const sanwangSeries = ref<SanwangSeries | null>(null)
-
-async function loadNodeMetrics() {
-  if (!selectedNodeId.value || !loggedIn.value) return
-  metricsLoading.value = true
+async function loadAdminNodeMetrics(id: string, range?: TimeRange) {
+  if (!loggedIn.value) return
+  const rVal = range ?? nodeRange(id)
+  rangeByNode.value = { ...rangeByNode.value, [id]: rVal }
   try {
-    const swRange = metricRange.value
     const [r, swr] = await Promise.all([
-      request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/metrics?range=${metricRange.value}`),
-      request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/sanwang?range=${swRange}`),
+      request(`/api/v1/nodes/${encodeURIComponent(id)}/metrics?range=${rVal}`),
+      request(`/api/v1/nodes/${encodeURIComponent(id)}/sanwang?range=${rVal}`),
     ])
-    metricsSeries.value = (await r.json()) as MetricsSeries
-    sanwangSeries.value = (await swr.json()) as SanwangSeries
+    metricsByNode.value = { ...metricsByNode.value, [id]: (await r.json()) as MetricsSeries }
+    sanwangByNode.value = { ...sanwangByNode.value, [id]: (await swr.json()) as SanwangSeries }
   } catch (e) {
     error.value = formatError(lang.value, e)
-  } finally {
-    metricsLoading.value = false
   }
+}
+
+function toggleNodeDetail(node: Node) {
+  const next = new Set(expandedAdminIds.value)
+  if (next.has(node.id)) {
+    next.delete(node.id)
+    expandedAdminIds.value = next
+    persistAdminExpanded()
+  } else {
+    next.add(node.id)
+    expandedAdminIds.value = next
+    persistAdminExpanded()
+    void loadAdminNodeMetrics(node.id)
+  }
+}
+
+function expandAllAdminNodes() {
+  const next = new Set(expandedAdminIds.value)
+  for (const n of filteredNodes.value) {
+    if (!next.has(n.id)) {
+      next.add(n.id)
+      void loadAdminNodeMetrics(n.id)
+    }
+  }
+  expandedAdminIds.value = next
+  persistAdminExpanded()
+}
+
+function collapseAllAdminNodes() {
+  expandedAdminIds.value = new Set()
+  persistAdminExpanded()
 }
 
 const nodeHasSanwangV6 = (node: Node) => {
@@ -420,47 +469,12 @@ const switchNodeSwVer = (node: Node, ver: SanwangIpVer) => setNodeSanwangVer(nod
 const switchAllAdminSwVer = (ver: SanwangIpVer) =>
   setAllNodesSanwangVer(nodes.value.map(n => n.id), ver)
 
-const sanwangChart = computed(() => {
-  const s = sanwangSeries.value
-  if (!s) return { timestamps: [] as number[], latency: [], loss: [] }
-  const useV6 = selectedNodeId.value ? getNodeSanwangVer(selectedNodeId.value) === 'v6' : false
-  const ctArr = useV6 ? (s.ct_v6 ?? []) : s.ct
-  const cuArr = useV6 ? (s.cu_v6 ?? []) : s.cu
-  const cmArr = useV6 ? (s.cm_v6 ?? []) : s.cm
-  const tsSet = new Set<number>()
-  for (const p of [...ctArr, ...cuArr, ...cmArr]) tsSet.add(p.ts)
-  const timestamps = Array.from(tsSet).sort((a, b) => a - b)
-  const pick = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
-    const m = new Map<number, number>()
-    for (const p of arr) m.set(p.ts, key === 'avg_ms' ? (p.avg_ms ?? 0) : p.loss_percent)
-    return timestamps.map(t => m.get(t) ?? 0)
-  }
-  return {
-    timestamps,
-    latency: [
-      { label: t('carrierCtMs'), color: '#22c55e', values: pick(ctArr, 'avg_ms') },
-      { label: t('carrierCuMs'), color: '#60a5fa', values: pick(cuArr, 'avg_ms') },
-      { label: t('carrierCmMs'), color: '#f59e0b', values: pick(cmArr, 'avg_ms') },
-    ],
-    loss: [
-      { label: t('carrierCtLoss'), color: '#22c55e', values: pick(ctArr, 'loss_percent') },
-      { label: t('carrierCuLoss'), color: '#60a5fa', values: pick(cuArr, 'loss_percent') },
-      { label: t('carrierCmLoss'), color: '#f59e0b', values: pick(cmArr, 'loss_percent') },
-    ],
-  }
-})
-
 const fmtMs = (v: number) => `${Math.round(v)} ms`
 const fmtLossPct = (v: number) => `${v.toFixed(0)}%`
 const fmtCarrierCell = (c?: { avg_ms: number | null; loss_percent: number } | null) => {
   if (!c) return '—'
   const ms = c.avg_ms != null ? `${Math.round(c.avg_ms)}ms` : '—'
   return `${ms}/${c.loss_percent.toFixed(0)}%`
-}
-
-function setMetricRange(range: TimeRange) {
-  metricRange.value = range
-  void loadNodeMetrics()
 }
 
 const online = (node: Node) =>
@@ -682,16 +696,25 @@ async function refresh() {
     alertSummary.value = (await ar.json()) as AlertSummary
     if (tab.value === 'security') {
       await loadSecurityData()
-    } else if (tab.value === 'nodes' && selectedNodeId.value) {
-      await loadNodeMetrics()
-    } else if (tab.value === 'nodes' && !selectedNodeId.value) {
+    } else if (tab.value === 'nodes') {
       const deepId = new URLSearchParams(window.location.search).get('node')
-      if (deepId) {
-        const match = nodes.value.find(n => n.id === deepId)
-        if (match) {
-          selectedNodeId.value = match.id
-          await loadNodeMetrics()
-        }
+      let deepScroll: string | null = null
+      if (deepId && nodes.value.some(n => n.id === deepId) && !expandedAdminIds.value.has(deepId)) {
+        const s = new Set(expandedAdminIds.value)
+        s.add(deepId)
+        expandedAdminIds.value = s
+        persistAdminExpanded()
+        deepScroll = deepId
+      }
+      await Promise.all(
+        Array.from(expandedAdminIds.value)
+          .filter(id => nodes.value.some(n => n.id === id))
+          .map(id => loadAdminNodeMetrics(id)),
+      )
+      if (deepScroll) {
+        void nextTick(() => {
+          document.getElementById('admin-node-row-' + deepScroll)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        })
       }
     }
     error.value = ''
@@ -717,9 +740,6 @@ async function loadSecurityData() {
 
 function switchTab(next: Tab) {
   tab.value = next
-  if (next !== 'nodes') {
-    closeNodeDetail()
-  }
   error.value = ''
   statusMsg.value = ''
   if (next === 'security') {
@@ -1055,30 +1075,37 @@ async function submitImport() {
   }
 }
 
+function onAppearanceUpdated(cfg: AppearanceConfig) {
+  appearanceConfig.value = cfg
+  theme.value = resolveBaseTheme(cfg)
+  applyAppearance(cfg, false)
+}
+
 onMounted(() => {
   applyTheme(theme.value)
+  void loadPublicAppearance(true).then((cfg) => {
+    if (!localStorage.getItem('nodvanta_theme')) {
+      theme.value = resolveBaseTheme(cfg)
+    }
+  })
   void loadThemes().then(active=>{
     const saved=localStorage.getItem('nodvanta_theme')??''
     const keys=[...builtins,...packs.value.map(p=>p.name)]
     theme.value=keys.includes(saved)?saved:keys.includes(active)?active:'dark'
     applyTheme(theme.value)
+    applyAppearance(appearanceConfig.value, true)
   }).catch(()=>applyTheme(theme.value))
   if (isPublicStatusRoute.value) {
     loading.value = false
     return
   }
   void loadSession()
-  window.addEventListener('keydown', onAdminKeydown)
   window.setInterval(() => {
     now.value = Date.now()
   }, 1000)
   window.setInterval(() => {
     void refresh()
   }, 15_000)
-})
-
-onUnmounted(() => {
-  window.removeEventListener('keydown', onAdminKeydown)
 })
 </script>
 
@@ -1113,6 +1140,7 @@ onUnmounted(() => {
         <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>
         <button type="button" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">⚠</button>
         <button type="button" :class="{ active: tab === 'tools' }" :title="t('tools')" @click="switchTab('tools')">⚙</button>
+        <button type="button" :class="{ active: tab === 'appearance' }" :title="t('appearance')" @click="switchTab('appearance')">◐</button>
         <button type="button" :class="{ active: tab === 'security' }" :title="t('security')" @click="switchTab('security')">⛨</button>
         <button type="button" :class="{ active: tab === 'backup' }" :title="t('backup')" @click="switchTab('backup')">⇪</button>
       </div>
@@ -1129,6 +1157,7 @@ onUnmounted(() => {
             {{ t('alerts') }}<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
           </button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'tools' }" @click="switchTab('tools')">{{ t('tools') }}</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'appearance' }" @click="switchTab('appearance')">{{ t('appearance') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">{{ t('security') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
           <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
@@ -1187,6 +1216,8 @@ onUnmounted(() => {
                 >
                   {{ t('batchDeleteBtn', { n: selectedBatchIds.length }) }}
                 </button>
+                <button type="button" class="nav-pill" @click="expandAllAdminNodes">{{ t('expandAllBtn') }}</button>
+                <button type="button" class="nav-pill" @click="collapseAllAdminNodes">{{ t('collapseAllBtn') }}</button>
                 <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v4')">{{ t('swAllV4Btn') }}</button>
                 <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v6')">{{ t('swAllV6Btn') }}</button>
                 <button type="button" class="nav-pill" @click="regionView = !regionView">
@@ -1229,7 +1260,7 @@ onUnmounted(() => {
                   <strong>{{ region }}</strong>
                   <span>{{ t('onlineSummary', { online: list.filter(online).length, total: list.length }) }}</span>
                 </div>
-                <div v-for="node in list" :key="node.id" class="region-node" @click="openNodeDetail(node)">
+                <div v-for="node in list" :key="node.id" class="region-node" @click="regionView = false; toggleNodeDetail(node)">
                   <div>
                     <span class="status" :class="online(node) ? 'is-online' : 'is-offline'"><i></i></span>
                     <b>{{ node.metadata.name || node.id }}</b>
@@ -1258,7 +1289,8 @@ onUnmounted(() => {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="node in filteredNodes" :key="node.id">
+                  <template v-for="node in filteredNodes" :key="node.id">
+                  <tr :id="'admin-node-row-' + node.id">
                     <td>
                       <input
                         type="checkbox"
@@ -1266,7 +1298,7 @@ onUnmounted(() => {
                         @change="toggleBatchSelect(node.id)"
                       />
                     </td>
-                    <td class="clickable-cell" @click="openNodeDetail(node)">
+                    <td class="clickable-cell" @click="toggleNodeDetail(node)">
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                         <small v-if="nodeIpStackLabel(node)"> · {{ nodeIpStackLabel(node) }}</small>
@@ -1392,291 +1424,177 @@ onUnmounted(() => {
                       <template v-else>—</template>
                     </td>
                     <td>
-                      <button class="mini" @click="openNodeDetail(node)">{{ t('details') }}</button>
+                      <button class="mini" @click="toggleNodeDetail(node)">{{ expandedAdminIds.has(node.id) ? '−' : '+' }} {{ t('details') }}</button>
                       <button class="mini" @click="editNode(node)">{{ t('edit') }}</button>
                       <button class="mini" @click="rotate(node)">{{ t('rotate') }}</button>
                       <button class="mini danger" @click="removeNode(node)">{{ t('delete') }}</button>
                     </td>
                   </tr>
+                  <tr class="expand-row">
+                    <td colspan="11">
+                      <div class="admin-fold" :class="{ open: expandedAdminIds.has(node.id) }" :inert="!expandedAdminIds.has(node.id)">
+                        <div>
+                          <div v-if="expandedAdminIds.has(node.id)" class="admin-expand-inner">
+                            <div class="admin-expand-bar">
+                              <div class="range-bar">
+                                <button
+                                  v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)"
+                                  :key="r"
+                                  type="button"
+                                  class="nav-pill"
+                                  :class="{ active: nodeRange(node.id) === r }"
+                                  @click="loadAdminNodeMetrics(node.id, r)"
+                                >
+                                  {{ r }}
+                                </button>
+                              </div>
+                              <div class="sw-inline-row">
+                                <span v-if="node.telemetry?.sanwang" class="sw-seg-inline" role="group">
+                                  <button
+                                    type="button"
+                                    :class="{ active: nodeSwVer(node) === 'v4' }"
+                                    @click="switchNodeSwVer(node, 'v4')"
+                                  >
+                                    {{ t('swShortV4') }}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    :class="{ active: nodeSwVer(node) === 'v6' }"
+                                    :disabled="!nodeHasSanwangV6(node)"
+                                    :title="nodeHasSanwangV6(node) ? t('labelIpv6') : t('swNoIpv6Tip')"
+                                    @click="switchNodeSwVer(node, 'v6')"
+                                  >
+                                    {{ t('swShortV6') }}
+                                  </button>
+                                </span>
+                                <button type="button" class="mini" :title="t('refresh')" @click="loadAdminNodeMetrics(node.id)">↻</button>
+                              </div>
+                            </div>
+
+                            <div class="detail-meta-grid">
+                              <article class="stat-card">
+                                <span>{{ t('cardStatusUptime') }}</span>
+                                <strong :class="online(node) ? 'green' : ''">{{ nodeStatusLabel(node) }}</strong>
+                                <small>
+                                  {{ node.telemetry ? formatDuration(lang, node.telemetry.uptime_seconds) : '—' }}
+                                  · {{ age(node.last_seen) }}
+                                </small>
+                              </article>
+                              <article class="stat-card">
+                                <span>{{ t('cardLoadProcesses') }}</span>
+                                <strong>{{ node.telemetry?.load_avg ? node.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : t('unknown') }}</strong>
+                                <small>
+                                  {{ t('processesCount', { n: node.telemetry?.process_count ?? '—' }) }} ·
+                                  {{ t('tempLabel', { val: node.telemetry?.temperature_celsius != null ? `${node.telemetry.temperature_celsius.toFixed(1)} °C` : t('unknown') }) }}
+                                </small>
+                              </article>
+                              <article class="stat-card">
+                                <span>{{ t('cardNetworkIp') }}</span>
+                                <strong>{{ node.telemetry ? `↓ ${rate(node.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
+                                <small>
+                                  ↑ {{ node.telemetry ? rate(node.telemetry.network_tx_bps ?? 0) : '—' }} ·
+                                  IPv4: {{ node.telemetry?.ipv4 || t('unknown') }}
+                                  <template v-if="node.telemetry?.ipv6"> · IPv6: {{ node.telemetry.ipv6 }}</template>
+                                </small>
+                              </article>
+                              <article class="stat-card">
+                                <span>{{ t('cardTrafficSwap') }}</span>
+                                <strong>
+                                  {{ bytes(effectiveUsedBytes(node)) }}
+                                  <small v-if="calibrationOffsetBytes(node) > 0" class="muted"> · {{ t('calibrationBadge') }}</small>
+                                </strong>
+                                <small>
+                                  <template v-if="node.metadata.traffic_quota_bytes">
+                                    {{ t('quotaLabel', { total: bytes(node.metadata.traffic_quota_bytes), pct: trafficPercent(node)?.toFixed(1) ?? '0' }) }}
+                                  </template>
+                                  <template v-else>{{ t('noQuotaConfigured') }}</template>
+                                  · {{ t('swapLabel', { val: node.telemetry?.swap_total_bytes ? `${bytes(node.telemetry.swap_used_bytes ?? 0)} / ${bytes(node.telemetry.swap_total_bytes)}` : '0 B' }) }}
+                                </small>
+                              </article>
+                            </div>
+
+                            <div v-if="nodeValuation(node)" class="summary-strip">
+                              <span class="summary-item">{{ t('cycleTotalLabel', { val: fmtMoney(nodeValuation(node)!.price, nodeValuation(node)!.currency) }) }}</span>
+                              <template v-if="nodeValuation(node)!.dailyCost != null">
+                                <span class="summary-sep">·</span>
+                                <span class="summary-item">{{ t('dailyCostLabel', { val: fmtMoney(nodeValuation(node)!.dailyCost!, nodeValuation(node)!.currency) }) }}</span>
+                              </template>
+                              <template v-if="nodeValuation(node)!.remainingValue != null">
+                                <span class="summary-sep">·</span>
+                                <span class="summary-item">{{ t('remainingValueShort', { val: fmtMoney(nodeValuation(node)!.remainingValue!, nodeValuation(node)!.currency) }) }}</span>
+                              </template>
+                              <template v-if="node.telemetry?.cpu_cores?.length && nodeValuation(node)!.monthlyCost > 0">
+                                <span class="summary-sep">·</span>
+                                <span class="summary-item">{{ t('unitCostCpu', { val: fmtMoney(nodeValuation(node)!.monthlyCost / node.telemetry.cpu_cores.length, nodeValuation(node)!.currency) }) }}</span>
+                              </template>
+                              <template v-if="node.telemetry?.memory_total_bytes && nodeValuation(node)!.monthlyCost > 0">
+                                <span class="summary-sep">·</span>
+                                <span class="summary-item">{{ t('unitCostRam', { val: fmtMoney(nodeValuation(node)!.monthlyCost / (node.telemetry.memory_total_bytes / 1024 ** 3), nodeValuation(node)!.currency) }) }}</span>
+                              </template>
+                            </div>
+
+                            <section v-if="adminChartsMap[node.id]" class="charts-grid">
+                              <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].cpu" :fixed-max="100" :format-value="pct" />
+                              <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].mem" :fixed-max="100" :format-value="pct" />
+                              <MetricChart :title="t('chartNetTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].net" :format-value="rate" />
+                              <MetricChart :title="t('chartDiskIoTitle', { range: nodeRange(node.id) })" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].io" :format-value="rate" />
+                              <MetricChart
+                                v-if="adminChartsMap[node.id].swTimestamps.length"
+                                :title="t('chartSanwangLatencyTitle')"
+                                :timestamps="adminChartsMap[node.id].swTimestamps"
+                                :series="adminChartsMap[node.id].swLatency"
+                                :format-value="fmtMs"
+                              />
+                              <MetricChart
+                                v-if="adminChartsMap[node.id].swTimestamps.length"
+                                :title="t('chartSanwangLossTitle')"
+                                :timestamps="adminChartsMap[node.id].swTimestamps"
+                                :series="adminChartsMap[node.id].swLoss"
+                                :fixed-max="100"
+                                :format-value="fmtLossPct"
+                              />
+                            </section>
+
+                            <section v-if="node.telemetry?.containers?.length" class="panel">
+                              <div class="panel-head">
+                                <div>
+                                  <div class="eyebrow">{{ t('dockerEyebrow') }}</div>
+                                  <h2>{{ t('containersHeading') }} <span>{{ node.telemetry.containers.length }}</span></h2>
+                                </div>
+                              </div>
+                              <div class="table-wrap">
+                                <table class="containers">
+                                  <thead>
+                                    <tr>
+                                      <th>{{ t('colName') }}</th>
+                                      <th>{{ t('colStatus') }}</th>
+                                      <th>{{ t('colCpu') }}</th>
+                                      <th>{{ t('colMemory') }}</th>
+                                      <th>{{ t('colId') }}</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    <tr v-for="c in node.telemetry.containers" :key="c.id">
+                                      <td>{{ c.name }}</td>
+                                      <td>{{ translateStatus(lang, c.status) }}</td>
+                                      <td>{{ c.cpu_percent.toFixed(1) }}%</td>
+                                      <td>{{ c.mem_usage }}</td>
+                                      <td><code>{{ c.id }}</code></td>
+                                    </tr>
+                                  </tbody>
+                                </table>
+                              </div>
+                            </section>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                  </template>
                 </tbody>
               </table>
             </div>
           </section>
-
-        <!-- RIGHT-SIDE NODE DETAIL DRAWER -->
-        <Transition name="drawer">
-          <div v-if="selectedNode" class="drawer-backdrop" @click.self="closeNodeDetail">
-            <aside class="drawer-panel" role="dialog" aria-modal="true" :aria-label="selectedNode.metadata.name || selectedNode.id">
-              <header class="drawer-head">
-                <div class="drawer-head-top">
-                  <div class="drawer-head-title">
-                    <div class="eyebrow">{{ t('nodeTelemetryEyebrow', { id: selectedNode.id }) }}</div>
-                    <h2>{{ selectedNode.metadata.name || selectedNode.telemetry?.hostname || selectedNode.id }}</h2>
-                    <p>
-                      {{ selectedNode.telemetry?.os_name || t('noTelemetryYet') }}
-                      <template v-if="selectedNode.telemetry?.kernel_version"> · {{ t('kernelLabel', { ver: selectedNode.telemetry.kernel_version }) }}</template>
-                      <template v-if="selectedNode.telemetry?.arch"> ({{ selectedNode.telemetry.arch }})</template>
-                      <template v-if="selectedNode.telemetry?.agent_version"> · {{ t('agentLabel', { ver: selectedNode.telemetry.agent_version }) }}</template>
-                    </p>
-                  </div>
-                  <div class="drawer-nav">
-                    <button
-                      type="button"
-                      class="mini"
-                      :disabled="filteredNodes.length < 2"
-                      @click="stepAdminNode(-1)"
-                    >
-                      ‹ {{ t('drawerPrevNode') }}
-                    </button>
-                    <span v-if="selectedNodeIndex >= 0" class="drawer-idx">
-                      {{ t('drawerIndexLabel', { cur: selectedNodeIndex + 1, total: filteredNodes.length }) }}
-                    </span>
-                    <button
-                      type="button"
-                      class="mini"
-                      :disabled="filteredNodes.length < 2"
-                      @click="stepAdminNode(1)"
-                    >
-                      {{ t('drawerNextNode') }} ›
-                    </button>
-                    <button type="button" class="drawer-close-btn" :aria-label="t('close')" @click="closeNodeDetail">
-                      × {{ t('drawerCloseBtn') }}
-                    </button>
-                  </div>
-                </div>
-                <div class="drawer-head-controls">
-                  <div class="range-bar">
-                    <button
-                      v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)"
-                      :key="r"
-                      type="button"
-                      class="nav-pill"
-                      :class="{ active: metricRange === r }"
-                      @click="setMetricRange(r)"
-                    >
-                      {{ r }}
-                    </button>
-                  </div>
-                  <div class="drawer-nav">
-                    <span v-if="selectedNode.telemetry?.sanwang" class="sw-seg-inline" role="group">
-                      <button
-                        type="button"
-                        :class="{ active: nodeSwVer(selectedNode) === 'v4' }"
-                        @click="switchNodeSwVer(selectedNode, 'v4')"
-                      >
-                        {{ t('swShortV4') }}
-                      </button>
-                      <button
-                        type="button"
-                        :class="{ active: nodeSwVer(selectedNode) === 'v6' }"
-                        :disabled="!nodeHasSanwangV6(selectedNode)"
-                        :title="nodeHasSanwangV6(selectedNode) ? t('labelIpv6') : t('swNoIpv6Tip')"
-                        @click="switchNodeSwVer(selectedNode, 'v6')"
-                      >
-                        {{ t('swShortV6') }}
-                      </button>
-                    </span>
-                    <button type="button" class="mini" :title="t('refresh')" @click="loadNodeMetrics">↻</button>
-                  </div>
-                </div>
-              </header>
-
-              <div class="drawer-body">
-                <div class="detail-meta-grid">
-                  <article class="stat-card">
-                    <span>{{ t('cardStatusUptime') }}</span>
-                    <strong :class="online(selectedNode) ? 'green' : ''">{{ nodeStatusLabel(selectedNode) }}</strong>
-                    <small>
-                      {{ selectedNode.telemetry ? formatDuration(lang, selectedNode.telemetry.uptime_seconds) : '—' }}
-                      · {{ age(selectedNode.last_seen) }}
-                    </small>
-                  </article>
-                  <article class="stat-card">
-                    <span>{{ t('cardLoadProcesses') }}</span>
-                    <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : t('unknown') }}</strong>
-                    <small>
-                      {{ t('processesCount', { n: selectedNode.telemetry?.process_count ?? '—' }) }} ·
-                      {{ t('tempLabel', { val: selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : t('unknown') }) }}
-                    </small>
-                  </article>
-                  <article class="stat-card">
-                    <span>{{ t('cardNetworkIp') }}</span>
-                    <strong>{{ selectedNode.telemetry ? `↓ ${rate(selectedNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
-                    <small>
-                      ↑ {{ selectedNode.telemetry ? rate(selectedNode.telemetry.network_tx_bps ?? 0) : '—' }} ·
-                      IPv4: {{ selectedNode.telemetry?.ipv4 || t('unknown') }}
-                      <template v-if="selectedNode.telemetry?.ipv6"> · IPv6: {{ selectedNode.telemetry.ipv6 }}</template>
-                    </small>
-                  </article>
-                  <article class="stat-card">
-                    <span>{{ t('cardTrafficSwap') }}</span>
-                    <strong>
-                      {{ bytes(effectiveUsedBytes(selectedNode)) }}
-                      <small v-if="calibrationOffsetBytes(selectedNode) > 0" class="muted"> · {{ t('calibrationBadge') }}</small>
-                    </strong>
-                    <small>
-                      <template v-if="selectedNode.metadata.traffic_quota_bytes">
-                        {{ t('quotaLabel', { total: bytes(selectedNode.metadata.traffic_quota_bytes), pct: trafficPercent(selectedNode)?.toFixed(1) ?? '0' }) }}
-                      </template>
-                      <template v-else>{{ t('noQuotaConfigured') }}</template>
-                      · {{ t('swapLabel', { val: selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }) }}
-                    </small>
-                  </article>
-                </div>
-
-                <div v-if="nodeValuation(selectedNode)" class="summary-strip">
-                  <span class="summary-item">
-                    {{ t('cycleTotalLabel', { val: fmtMoney(nodeValuation(selectedNode)!.price, nodeValuation(selectedNode)!.currency) }) }}
-                  </span>
-                  <template v-if="nodeValuation(selectedNode)!.dailyCost != null">
-                    <span class="summary-sep">·</span>
-                    <span class="summary-item">
-                      {{ t('dailyCostLabel', { val: fmtMoney(nodeValuation(selectedNode)!.dailyCost!, nodeValuation(selectedNode)!.currency) }) }}
-                    </span>
-                  </template>
-                  <template v-if="nodeValuation(selectedNode)!.remainingValue != null">
-                    <span class="summary-sep">·</span>
-                    <span class="summary-item">
-                      {{ t('remainingValueShort', { val: fmtMoney(nodeValuation(selectedNode)!.remainingValue!, nodeValuation(selectedNode)!.currency) }) }}
-                    </span>
-                  </template>
-                  <template v-if="selectedNode.telemetry?.cpu_cores?.length && nodeValuation(selectedNode)!.monthlyCost > 0">
-                    <span class="summary-sep">·</span>
-                    <span class="summary-item">
-                      {{ t('unitCostCpu', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / selectedNode.telemetry.cpu_cores.length, nodeValuation(selectedNode)!.currency) }) }}
-                    </span>
-                  </template>
-                  <template v-if="selectedNode.telemetry?.memory_total_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
-                    <span class="summary-sep">·</span>
-                    <span class="summary-item">
-                      {{ t('unitCostRam', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.telemetry.memory_total_bytes / 1024 ** 3), nodeValuation(selectedNode)!.currency) }) }}
-                    </span>
-                  </template>
-                  <template v-if="selectedNode.metadata.traffic_quota_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
-                    <span class="summary-sep">·</span>
-                    <span class="summary-item">
-                      {{ t('unitCostQuota', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.metadata.traffic_quota_bytes / 1024 ** 4), nodeValuation(selectedNode)!.currency) }) }}
-                    </span>
-                  </template>
-                </div>
-
-                <p v-if="selectedNode.telemetry?.sanwang?.available === false && !selectedNode.telemetry?.sanwang?.v6_available" class="notice">
-                  {{
-                    t('sanwangUnavailable', {
-                      mode: (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase(),
-                      reason: selectedNode.telemetry.sanwang.error || t('sanwangMissingCap'),
-                    })
-                  }}
-                </p>
-
-                <section class="charts-grid">
-                  <MetricChart :title="t('chartCpuTitle')" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
-                  <MetricChart :title="t('chartMemTitle')" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
-                  <MetricChart :title="t('chartNetTitle')" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
-                  <MetricChart :title="t('chartDiskIoTitle', { range: metricRange })" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
-                  <MetricChart :title="t('chartDiskTitle')" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
-                  <MetricChart
-                    v-if="sanwangChart.timestamps.length"
-                    :title="t('chartSanwangLatencyTitle')"
-                    :timestamps="sanwangChart.timestamps"
-                    :series="sanwangChart.latency"
-                    :format-value="fmtMs"
-                  />
-                  <MetricChart
-                    v-if="sanwangChart.timestamps.length"
-                    :title="t('chartSanwangLossTitle')"
-                    :timestamps="sanwangChart.timestamps"
-                    :series="sanwangChart.loss"
-                    :fixed-max="100"
-                    :format-value="fmtLossPct"
-                  />
-                </section>
-
-                <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
-                  <div class="eyebrow">{{ t('perCoreEyebrow') }}</div>
-                  <h2>{{ t('cpuCoresHeading') }} <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
-                  <div class="cores-grid">
-                    <div v-for="(val, idx) in selectedNode.telemetry.cpu_cores" :key="idx" class="core-item">
-                      <span>C{{ idx }}</span>
-                      <div class="bar-track"><div class="bar-fill" :style="{ width: `${Math.min(100, val)}%` }"></div></div>
-                      <b>{{ val.toFixed(0) }}%</b>
-                    </div>
-                  </div>
-                </section>
-
-                <section v-if="selectedNode.telemetry?.disks?.length" class="panel">
-                  <div class="panel-head">
-                    <div>
-                      <div class="eyebrow">{{ t('storageMountsEyebrow') }}</div>
-                      <h2>{{ t('mountpointsHeading') }} <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
-                    </div>
-                    <small class="hint">
-                      {{
-                        t('diskIoSummary', {
-                          read: rate(selectedNode.telemetry.disk_read_bps ?? 0),
-                          write: rate(selectedNode.telemetry.disk_write_bps ?? 0),
-                        })
-                      }}
-                    </small>
-                  </div>
-                  <div class="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>{{ t('colMount') }}</th>
-                          <th>{{ t('colDevice') }}</th>
-                          <th>{{ t('colFs') }}</th>
-                          <th>{{ t('colUsedTotal') }}</th>
-                          <th>{{ t('colUsage') }}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="d in selectedNode.telemetry.disks" :key="d.mount_point">
-                          <td>{{ d.mount_point }}</td>
-                          <td>{{ d.device || '—' }}</td>
-                          <td>{{ d.fs_type || '—' }}</td>
-                          <td>{{ bytes(d.used_bytes) }} / {{ bytes(d.total_bytes) }}</td>
-                          <td>{{ d.total_bytes ? `${((d.used_bytes / d.total_bytes) * 100).toFixed(1)}%` : '—' }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-
-                <section v-if="selectedNode.telemetry?.containers?.length" class="panel">
-                  <div class="panel-head">
-                    <div>
-                      <div class="eyebrow">{{ t('dockerEyebrow') }}</div>
-                      <h2>{{ t('containersHeading') }} <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
-                    </div>
-                  </div>
-                  <div class="table-wrap">
-                    <table class="containers">
-                      <thead>
-                        <tr>
-                          <th>{{ t('colName') }}</th>
-                          <th>{{ t('colStatus') }}</th>
-                          <th>{{ t('colCpu') }}</th>
-                          <th>{{ t('colMemory') }}</th>
-                          <th>{{ t('colId') }}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
-                          <td>{{ c.name }}</td>
-                          <td>{{ translateStatus(lang, c.status) }}</td>
-                          <td>{{ c.cpu_percent.toFixed(1) }}%</td>
-                          <td>{{ c.mem_usage }}</td>
-                          <td><code>{{ c.id }}</code></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-              </div>
-            </aside>
-          </div>
-        </Transition>
       </template>
 
       <!-- LEDGER TAB -->
@@ -1795,6 +1713,14 @@ onUnmounted(() => {
           </div>
         </section>
       </template>
+
+      <!-- APPEARANCE TAB -->
+      <AppearancePanel
+        v-else-if="tab === 'appearance'"
+        :request="request"
+        :csrf="csrf"
+        @updated="onAppearanceUpdated"
+      />
 
       <!-- BACKUP TAB -->
       <template v-else-if="tab === 'backup'">

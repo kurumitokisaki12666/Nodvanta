@@ -1,5 +1,5 @@
 .status-shell {
-  width: min(100%, 1660px);
+  width: min(100%, var(--content-max-width, 1360px));
   margin: auto;
   padding: 0 clamp(16px, 3vw, 56px) 28px;
   font-variant-numeric: tabular-nums;
@@ -104,12 +104,27 @@
   gap: clamp(10px, 1.05vw, 20px);
   align-items: start;
   width: 100%;
-  padding: 18px 8px 12px;
+  padding: calc(var(--row-pad-y, 12px) + 4px) 8px var(--row-pad-y, 12px);
   text-align: left;
   cursor: pointer;
   background: transparent;
   border: 0;
   font: 500 14px/1.4 var(--font-mono);
+}
+.fleet.hide-sanwang .node-line {
+  grid-template-columns: 1.65fr 0.7fr 1.12fr 1.12fr 1.48fr 1.04fr 1.18fr 1fr 0.88fr 14px;
+}
+.fleet.hide-sanwang .carriers {
+  display: none;
+}
+.fleet.hide-expiry .node-line {
+  grid-template-columns: 1.65fr 0.7fr 1.12fr 1.12fr 1.48fr 1.04fr 1.18fr 2.18fr 0.88fr 14px;
+}
+.fleet.hide-expiry .expiry {
+  display: none;
+}
+.fleet.hide-sanwang.hide-expiry .node-line {
+  grid-template-columns: 1.65fr 0.7fr 1.12fr 1.12fr 1.48fr 1.04fr 1.18fr 0.88fr 14px;
 }
 .node-line > span,
 .carriers > span {

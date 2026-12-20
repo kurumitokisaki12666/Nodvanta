@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.4 - 2026-12-21
+- Inline Multi-Node Expansion & 2-Column Charts (`行内多开展开 + 桌面两列图表`):
+  - Revert the v1.0.3 right-side drawer in favor of smooth inline expansion (`240ms` `grid-template-rows`, `prefers-reduced-motion` safe) directly below each node row on both `/status` and Admin fleet table.
+  - Support expanding multiple nodes simultaneously for side-by-side comparison, persist expanded node IDs in `localStorage` across reloads, and add top `全部展开` / `全部收起` batch buttons.
+  - Arrange expanded history charts in a 2-column desktop grid (CPU/RAM, Network/Disk I/O, Carrier Latency/Loss) collapsing cleanly to 1 column on mobile while preserving >=2 nodes above the fold and per-node IPv4/IPv6 carrier switching inside the expanded panel.
+  - Convert `?node=<id>` deep-link to auto-expand the target node and scroll to its row.
+- High-Customization Appearance System (`外观高自定义设置页`):
+  - Add Admin `外观` (`AppearancePanel.vue`) + server-persisted `/api/v1/appearance` & read-only `/api/v1/public/appearance` endpoints (migration `0013_appearance.sql` for validated background image storage) so settings apply consistently across devices on both `/status` and Admin.
+  - Custom background: server-stored image upload (magic-byte verified PNG/JPEG/WebP/GIF <= 5 MB, path-traversal & SVG/script polyglot rejection, served with `X-Content-Type-Options: nosniff` + `CSP: default-src 'none'; sandbox`) or `https://` URL (never fetched by server to prevent SSRF), adjustable blur, darkening overlay (default 72%), cover/center/repeat positioning, one-click clear, and live worst-case contrast readability self-check.
+  - Colors & presets: one-click `默认深色` / `狂三酒红` / `浅色` / `纯黑` built-in presets, custom pickers for accent/online/warn/danger/chart-line colors, and save-as-custom-preset management.
+  - Density, geometry & visibility: row density (`紧凑`/`标准`/`宽松`), border radius (`0–16px`), base font size (`12–16px`), max content width (`1040–1680px`), status page field toggles (region, provider, expiry, remaining value, three-carrier, 90-day uptime strip), default expand state, and default three-carrier IP family.
+  - Advanced custom CSS with dual client+server validation blocking `@import`, `url()`, `image-set()`, `expression()`, `javascript:`, and `</style`/`<script` injection; JSON export/import and one-click reset to defaults.
+- Version Unification: Align version to `1.0.4` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.3 - 2026-12-21
 - Right-Side Node Detail Drawer (`节点详情右侧抽屉浮层`):
   - Replace full-page node detail navigation in Admin and inline accordion expansion on `/status` with a unified right-side slide-in drawer (`min(680px, 92vw)` on desktop, full-width bottom sheet `90dvh` on mobile `<= 720px`) over a translucent backdrop.

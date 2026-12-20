@@ -1,8 +1,8 @@
 import { ref } from 'vue'
 import { Unzip, UnzipInflate } from 'fflate'
 export type Pack = { name: string; author: string; version: string; variables: Record<string, string> }
-export const builtins = ['dark', 'light', 'kurumi', 'frost']
-export const builtinMetadata = builtins.map((name) => ({ name, version: '1.0.3', author: 'Nodvanta' }))
+export const builtins = ['dark', 'light', 'kurumi', 'black', 'frost']
+export const builtinMetadata = builtins.map((name) => ({ name, version: '1.0.4', author: 'Nodvanta' }))
 export const packs = ref<Pack[]>([])
 const allow = [
   'bg-base',

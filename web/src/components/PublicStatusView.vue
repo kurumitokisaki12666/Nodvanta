@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import RegionMap from './RegionMap.vue'
-import { computed, h, onUnmounted, onMounted, ref } from 'vue'
+import { computed, h, nextTick, onUnmounted, onMounted, ref } from 'vue'
 import {
   formatDuration,
   formatError,
@@ -19,6 +19,7 @@ import {
   type SanwangIpVer,
 } from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
+import { appearanceConfig } from '../appearance'
 
 type PublicTraffic = {
   rx_bytes: number
@@ -196,24 +197,30 @@ const t = (key: MessageKey, params?: Record<string, string | number>) =>
   translate(props.lang, key, params)
 
 const data = ref<PublicStatus | null>(null)
+const vis = computed(() => appearanceConfig.value.visibility)
 const error = ref('')
 const loading = ref(true)
-const activeNodeId = ref<string | null>(null)
+const EXPAND_STORAGE_KEY = 'nodvanta_status_expanded'
+function loadExpandedSet(): Set<string> {
+  try {
+    const raw = localStorage.getItem(EXPAND_STORAGE_KEY)
+    if (!raw) return new Set()
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === 'string')) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+const expandedIds = ref<Set<string>>(loadExpandedSet())
 const sanwangHistory = ref<Record<string, SanwangSeries>>({})
 
-function syncStatusNodeQuery(id: string | null) {
-  const url = new URL(window.location.href)
-  if (id) url.searchParams.set('node', id)
-  else url.searchParams.delete('node')
-  window.history.replaceState({}, '', url.toString())
+function persistExpanded() {
+  try {
+    localStorage.setItem(EXPAND_STORAGE_KEY, JSON.stringify(Array.from(expandedIds.value)))
+  } catch {
+    // Ignore storage errors
+  }
 }
-
-const activeNode = computed(() =>
-  activeNodeId.value ? sortedNodes.value.find((n) => n.id === activeNodeId.value) ?? null : null,
-)
-const activeNodeIndex = computed(() =>
-  activeNodeId.value ? sortedNodes.value.findIndex((n) => n.id === activeNodeId.value) : -1,
-)
 
 const thresholds = computed<PublicThresholds>(() => ({
   disk_warn_percent: data.value?.thresholds?.disk_warn_percent ?? 80,
@@ -317,7 +324,8 @@ function nodeHasV6(n: PublicNode): boolean {
 }
 
 function nodeVer(n: PublicNode): SanwangIpVer {
-  return getNodeSanwangVer(n.id)
+  const def: SanwangIpVer = vis.value.default_sanwang_family === 'ipv6' && nodeHasV6(n) ? 'v6' : 'v4'
+  return getNodeSanwangVer(n.id, def)
 }
 
 function switchNodeVer(n: PublicNode, ver: SanwangIpVer) {
@@ -342,7 +350,7 @@ const allNodesOnV4 = computed(() => {
 function activeCarrier(n: PublicNode, key: 'ct' | 'cu' | 'cm'): PublicSanwangCarrier | null {
   const sw = n.sanwang
   if (!sw) return null
-  if (getNodeSanwangVer(n.id) === 'v6') {
+  if (nodeVer(n) === 'v6') {
     if (!sw.v6_available) return null
     return sw[`${key}_v6`] ?? null
   }
@@ -411,31 +419,42 @@ async function loadHistory(id: string, range = ranges.value[id] ?? '24h') {
     ['metrics', 'sanwang'].map(async (kind) => {
       const r = await fetch(path + '/' + kind + '?range=' + range)
       const body = r.ok ? await r.json() : null
-      if (activeNodeId.value !== id || generations.get(id) !== generation) return
+      if (!expandedIds.value.has(id) || generations.get(id) !== generation) return
       if (kind === 'metrics') resources.value[id] = body?.points ?? []
       else sanwangHistory.value[id] = body
     }),
   )
 }
 
-function openDrawer(id: string) {
-  activeNodeId.value = id
-  syncStatusNodeQuery(id)
-  void loadHistory(id)
+function toggleExpand(id: string) {
+  const next = new Set(expandedIds.value)
+  if (next.has(id)) {
+    next.delete(id)
+    expandedIds.value = next
+    persistExpanded()
+  } else {
+    next.add(id)
+    expandedIds.value = next
+    persistExpanded()
+    void loadHistory(id)
+  }
 }
 
-function closeDrawer() {
-  activeNodeId.value = null
-  syncStatusNodeQuery(null)
+function expandAllNodes() {
+  const next = new Set(expandedIds.value)
+  for (const n of sortedNodes.value) {
+    if (!next.has(n.id)) {
+      next.add(n.id)
+      void loadHistory(n.id)
+    }
+  }
+  expandedIds.value = next
+  persistExpanded()
 }
 
-function stepDrawer(delta: -1 | 1) {
-  const list = sortedNodes.value
-  if (!list.length) return
-  const idx = activeNodeIndex.value
-  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length
-  const target = list[nextIdx]
-  if (target) openDrawer(target.id)
+function collapseAllNodes() {
+  expandedIds.value = new Set()
+  persistExpanded()
 }
 
 function latencyClass(ms: number | null | undefined): string {
@@ -583,14 +602,25 @@ async function load() {
         delete sanwangHistory.value[id]
       }
     }
-    if (activeNodeId.value) {
-      if (next.nodes.some((n) => n.id === activeNodeId.value)) void loadHistory(activeNodeId.value)
-      else closeDrawer()
-    } else {
-      const deepId = new URLSearchParams(window.location.search).get('node')
-      if (deepId && next.nodes.some((n) => n.id === deepId)) {
-        openDrawer(deepId)
-      }
+    if (localStorage.getItem(EXPAND_STORAGE_KEY) === null && vis.value.default_expand_nodes) {
+      expandedIds.value = new Set(next.nodes.map((n) => n.id))
+    }
+    let deepTarget: string | null = null
+    const deepId = new URLSearchParams(window.location.search).get('node')
+    if (deepId && next.nodes.some((n) => n.id === deepId) && !expandedIds.value.has(deepId)) {
+      const s = new Set(expandedIds.value)
+      s.add(deepId)
+      expandedIds.value = s
+      persistExpanded()
+      deepTarget = deepId
+    }
+    for (const id of Array.from(expandedIds.value)) {
+      if (next.nodes.some((n) => n.id === id)) void loadHistory(id)
+    }
+    if (deepTarget) {
+      void nextTick(() => {
+        document.getElementById('node-row-' + deepTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
     }
   } catch (e) {
     error.value = formatError(props.lang, e, 'statusLoadFailed')
@@ -600,10 +630,6 @@ async function load() {
 }
 
 function onKeySlash(e: KeyboardEvent) {
-  if (e.key === 'Escape' && activeNodeId.value) {
-    closeDrawer()
-    return
-  }
   if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const tag = (e.target as HTMLElement | null)?.tagName
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
@@ -683,7 +709,7 @@ onUnmounted(() => {
       </div>
 
       <template v-else>
-        <section class="fleet">
+        <section class="fleet" :class="{ 'hide-sanwang': !vis.show_sanwang, 'hide-expiry': !vis.show_expiry && !vis.show_remaining_value }">
           <div class="fleet-head">
             <h2>{{ t('statusNodesHeading') }}</h2>
             <span>{{ t('statusDirection') }} · {{ activeSanwangMode }}</span>
@@ -695,6 +721,8 @@ onUnmounted(() => {
               :placeholder="t('statusSearchPh')"
             />
             <nav>
+              <button @click="expandAllNodes">{{ t('expandAllBtn') }}</button>
+              <button @click="collapseAllNodes">{{ t('collapseAllBtn') }}</button>
               <button :aria-pressed="allNodesOnV4" @click="switchAllNodesVer('v4')">{{ t('swAllV4Btn') }}</button>
               <button :aria-pressed="allNodesOnV6" @click="switchAllNodesVer('v6')">{{ t('swAllV6Btn') }}</button>
               <button :aria-pressed="!mapVisible" @click="mapVisible = false">{{ t('statusListBtn') }}</button>
@@ -706,15 +734,16 @@ onUnmounted(() => {
             >
           </div>
           <RegionMap v-if="mapVisible" :nodes="sortedNodes" :zh="isZh" :warning="thresholds.disk_warn_percent" />
-          <article v-show="!mapVisible" v-for="n in sortedNodes" :key="n.id" :class="anomalyClass(n)">
+          <article v-show="!mapVisible" v-for="n in sortedNodes" :id="'node-row-' + n.id" :key="n.id" :class="anomalyClass(n)">
             <div
               class="node-line"
               role="button"
               tabindex="0"
-              :aria-expanded="activeNodeId === n.id"
-              @click="openDrawer(n.id)"
-              @keydown.enter.self="openDrawer(n.id)"
-              @keydown.space.self.prevent="openDrawer(n.id)"
+              :aria-expanded="expandedIds.has(n.id)"
+              :aria-controls="'details-' + n.id"
+              @click="toggleExpand(n.id)"
+              @keydown.enter.self="toggleExpand(n.id)"
+              @keydown.space.self.prevent="toggleExpand(n.id)"
             >
               <span class="identity">
                 <strong
@@ -728,7 +757,15 @@ onUnmounted(() => {
                   >{{ n.name }}</strong
                 >
                 <small>{{
-                  [n.region, n.provider, n.group_name, stackBadge(n.ip_stack), n.in_maintenance ? t('inMaintenance') : ''].filter(Boolean).join(' · ') || statusText(n.status)
+                  [
+                    vis.show_region ? n.region : '',
+                    vis.show_provider ? n.provider : '',
+                    n.group_name,
+                    stackBadge(n.ip_stack),
+                    n.in_maintenance ? t('inMaintenance') : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || statusText(n.status)
                 }}</small>
               </span>
               <span v-for="m in pairs(n)" :key="m.name" class="reading" :class="m.level">
@@ -808,16 +845,18 @@ onUnmounted(() => {
                           : ''
                   "
                   >{{
-                    n.valuation?.remaining_value != null
+                    vis.show_remaining_value && n.valuation?.remaining_value != null
                       ? t('remainingValueShort', {
                           val: fmtMoney(n.valuation.remaining_value, n.valuation.currency),
                         })
-                      : fmtExpiry(n.days_until_expiry, true)
+                      : vis.show_expiry
+                        ? fmtExpiry(n.days_until_expiry, true)
+                        : '—'
                   }}</b
                 >
-                <small v-if="n.valuation?.auto_renewed">{{ t('autoRenewedTag') }}</small>
+                <small v-if="vis.show_expiry && n.valuation?.auto_renewed">{{ t('autoRenewedTag') }}</small>
                 <small v-else>
-                  <template v-if="n.valuation?.remaining_value != null && n.days_until_expiry != null">{{ fmtExpiry(n.days_until_expiry, true) }} · </template>{{
+                  <template v-if="vis.show_expiry && vis.show_remaining_value && n.valuation?.remaining_value != null && n.days_until_expiry != null">{{ fmtExpiry(n.days_until_expiry, true) }} · </template>{{
                     n.last_seen_seconds_ago == null
                       ? '—'
                       : t('secondsUnit', { n: n.last_seen_seconds_ago + elapsed })
@@ -840,9 +879,9 @@ onUnmounted(() => {
                   /></svg
                 ><b v-else>—</b>
               </span>
-              <span class="chevron" aria-hidden="true">›</span>
+              <span class="chevron" aria-hidden="true">{{ expandedIds.has(n.id) ? '−' : '+' }}</span>
             </div>
-            <div class="availability">
+            <div v-if="vis.show_uptime_90d" class="availability" :class="{ revealed: expandedIds.has(n.id) }">
               <small>{{ t('statusCoverage90d') }}</small>
               <span class="days">
                 <i
@@ -854,199 +893,142 @@ onUnmounted(() => {
               </span>
               <small>{{ t('statusToday') }} {{ percent(n.daily?.[89] ?? null) }}</small>
             </div>
-          </article>
-        </section>
-
-        <!-- RIGHT-SIDE NODE DETAIL DRAWER -->
-        <Transition name="drawer">
-          <div v-if="activeNode" class="drawer-backdrop" @click.self="closeDrawer">
-            <aside class="drawer-panel" role="dialog" aria-modal="true" :aria-label="activeNode.name">
-              <header class="drawer-head">
-                <div class="drawer-head-top">
-                  <div class="drawer-head-title">
-                    <div class="eyebrow">{{ activeNode.id }} · {{ statusText(activeNode.status) }}</div>
-                    <h2>
-                      <i class="status-dot" :class="statusDotClass(activeNode.status)" aria-hidden="true"></i>
-                      {{ activeNode.name }}
-                    </h2>
-                    <p>
-                      {{
-                        [activeNode.region, activeNode.provider, activeNode.group_name, stackBadge(activeNode.ip_stack)]
-                          .filter(Boolean)
-                          .join(' · ')
-                      }}
-                    </p>
-                  </div>
-                  <div class="drawer-nav">
-                    <button
-                      type="button"
-                      class="mini"
-                      :disabled="sortedNodes.length < 2"
-                      @click="stepDrawer(-1)"
-                    >
-                      ‹ {{ t('drawerPrevNode') }}
-                    </button>
-                    <span v-if="activeNodeIndex >= 0" class="drawer-idx">
-                      {{ t('drawerIndexLabel', { cur: activeNodeIndex + 1, total: sortedNodes.length }) }}
-                    </span>
-                    <button
-                      type="button"
-                      class="mini"
-                      :disabled="sortedNodes.length < 2"
-                      @click="stepDrawer(1)"
-                    >
-                      {{ t('drawerNextNode') }} ›
-                    </button>
-                    <button type="button" class="drawer-close-btn" :aria-label="t('close')" @click="closeDrawer">
-                      × {{ t('drawerCloseBtn') }}
-                    </button>
-                  </div>
-                </div>
-                <div class="drawer-head-controls">
-                  <nav class="range-picker">
-                    <button
-                      v-for="range in ['1h', '6h', '24h', '7d', '30d']"
-                      :key="range"
-                      :aria-pressed="(ranges[activeNode.id] || '24h') === range"
-                      @click="loadHistory(activeNode.id, range)"
-                    >
-                      {{ range }}
-                    </button>
-                  </nav>
-                  <span v-if="activeNode.sanwang" class="sw-seg-inline" role="group">
-                    <button
-                      type="button"
-                      :class="{ active: nodeVer(activeNode) === 'v4' }"
-                      @click="switchNodeVer(activeNode, 'v4')"
-                    >
-                      {{ t('swShortV4') }}
-                    </button>
-                    <button
-                      type="button"
-                      :class="{ active: nodeVer(activeNode) === 'v6' }"
-                      :disabled="!nodeHasV6(activeNode)"
-                      :title="nodeHasV6(activeNode) ? t('labelIpv6') : t('swNoIpv6Tip')"
-                      @click="switchNodeVer(activeNode, 'v6')"
-                    >
-                      {{ t('swShortV6') }}
-                    </button>
-                  </span>
-                </div>
-              </header>
-
-              <div class="drawer-body">
-                <div class="availability">
-                  <small>{{ t('statusCoverage90d') }}</small>
-                  <span class="days">
-                    <i
-                      v-for="(day, i) in days"
-                      :key="day"
-                      :class="activeNode.daily?.[i] == null ? '' : activeNode.daily[i] === 100 ? 'covered' : 'partial'"
-                      :title="day + ' · ' + (activeNode.daily?.[i] == null ? t('statusNoData') : percent(activeNode.daily[i]))"
-                    ></i>
-                  </span>
-                  <small>{{ t('statusToday') }} {{ percent(activeNode.daily?.[89] ?? null) }}</small>
-                </div>
-
+            <div
+              :id="'details-' + n.id"
+              class="fold"
+              :class="{ open: expandedIds.has(n.id) }"
+              :inert="!expandedIds.has(n.id)"
+            >
+              <div>
                 <div class="facts">
+                  <span>{{ n.name }} · {{ statusText(n.status) }}</span>
                   <span>{{
-                    [activeNode.region, activeNode.provider, activeNode.group_name, activeNode.os_name, activeNode.arch, activeNode.kernel]
+                    [n.region, n.provider, n.group_name, n.os_name, n.arch, n.kernel]
                       .filter(Boolean)
                       .join(' · ')
                   }}</span>
                   <span
-                    >{{ t('statusExpiry') }} {{ activeNode.expires_on || '—' }} ·
-                    {{ fmtExpiry(activeNode.days_until_expiry) }}
-                    <template v-if="activeNode.valuation?.auto_renewed"> · {{ t('autoRenewedTag') }}</template></span
+                    >{{ t('statusExpiry') }} {{ n.expires_on || '—' }} ·
+                    {{ fmtExpiry(n.days_until_expiry) }}
+                    <template v-if="n.valuation?.auto_renewed"> · {{ t('autoRenewedTag') }}</template></span
                   >
-                  <span v-if="activeNode.valuation">
-                    {{ t('cycleTotalLabel', { val: fmtMoney(activeNode.valuation.price_amount, activeNode.valuation.currency) }) }}
-                    <template v-if="activeNode.valuation.daily_cost != null">
-                      · {{ t('dailyCostLabel', { val: fmtMoney(activeNode.valuation.daily_cost, activeNode.valuation.currency) }) }}</template
+                  <span v-if="n.valuation">
+                    {{ t('cycleTotalLabel', { val: fmtMoney(n.valuation.price_amount, n.valuation.currency) }) }}
+                    <template v-if="n.valuation.daily_cost != null">
+                      · {{ t('dailyCostLabel', { val: fmtMoney(n.valuation.daily_cost, n.valuation.currency) }) }}</template
                     >
-                    <template v-if="activeNode.valuation.monthly_cost > 0 && activeNode.mem_total_bytes">
-                      · {{ t('unitCostRam', { val: fmtMoney(activeNode.valuation.monthly_cost / (activeNode.mem_total_bytes / 1073741824), activeNode.valuation.currency) }) }}</template
+                    <template v-if="n.valuation.monthly_cost > 0 && n.mem_total_bytes">
+                      · {{ t('unitCostRam', { val: fmtMoney(n.valuation.monthly_cost / (n.mem_total_bytes / 1073741824), n.valuation.currency) }) }}</template
                     >
-                    <template v-if="activeNode.valuation.monthly_cost > 0 && activeNode.monthly_traffic?.quota_bytes">
-                      · {{ t('unitCostQuota', { val: fmtMoney(activeNode.valuation.monthly_cost / (activeNode.monthly_traffic.quota_bytes / 1099511627776), activeNode.valuation.currency) }) }}</template
+                    <template v-if="n.valuation.monthly_cost > 0 && n.monthly_traffic?.quota_bytes">
+                      · {{ t('unitCostQuota', { val: fmtMoney(n.valuation.monthly_cost / (n.monthly_traffic.quota_bytes / 1099511627776), n.valuation.currency) }) }}</template
                     >
                   </span>
-                  <span v-if="activeNode.monthly_traffic?.quota_bytes">
-                    {{ t('forecastRemaining', { val: fmtBytes(Math.max(0, activeNode.monthly_traffic.quota_bytes - activeNode.monthly_traffic.total_bytes)) }) }} ·
-                    <template v-if="activeNode.monthly_traffic.daily_avg_bytes != null">
-                      {{ t('forecastDailyAvg', { val: fmtBytes(activeNode.monthly_traffic.daily_avg_bytes) }) }}
-                      <template v-if="activeNode.monthly_traffic.projected_exhaust_date">
-                        · {{ activeNode.monthly_traffic.projected_exceeds_quota ? t('forecastWillExceed', { date: activeNode.monthly_traffic.projected_exhaust_date }) : t('forecastSafe', { date: activeNode.monthly_traffic.projected_exhaust_date }) }}</template
+                  <span v-if="n.monthly_traffic?.quota_bytes">
+                    {{ t('forecastRemaining', { val: fmtBytes(Math.max(0, n.monthly_traffic.quota_bytes - n.monthly_traffic.total_bytes)) }) }} ·
+                    <template v-if="n.monthly_traffic.daily_avg_bytes != null">
+                      {{ t('forecastDailyAvg', { val: fmtBytes(n.monthly_traffic.daily_avg_bytes) }) }}
+                      <template v-if="n.monthly_traffic.projected_exhaust_date">
+                        · {{ n.monthly_traffic.projected_exceeds_quota ? t('forecastWillExceed', { date: n.monthly_traffic.projected_exhaust_date }) : t('forecastSafe', { date: n.monthly_traffic.projected_exhaust_date }) }}</template
                       >
                     </template>
                     <template v-else>{{ t('forecastInsufficient') }}</template>
                   </span>
                   <span
                     >{{ t('statusSeen') }}
-                    {{ activeNode.last_seen ? new Date(activeNode.last_seen).toLocaleString() : '—' }}</span
+                    {{ n.last_seen ? new Date(n.last_seen).toLocaleString() : '—' }}</span
                   >
                   <span
-                    >{{ t('colLoad') }} {{ activeNode.load_avg?.join(' / ') || '—' }} ·
-                    {{ fmtUptime(activeNode.uptime_seconds) }}</span
+                    >{{ t('colLoad') }} {{ n.load_avg?.join(' / ') || '—' }} ·
+                    {{ fmtUptime(n.uptime_seconds) }}</span
                   >
-                  <span v-if="activeNode.monthly_traffic"
-                    >{{ t('statusMonthPrefix') }} ↑ {{ fmtBytes(activeNode.monthly_traffic.tx_bytes) }} ↓
-                    {{ fmtBytes(activeNode.monthly_traffic.rx_bytes) }} · {{ fmtBytes(activeNode.monthly_traffic.total_bytes) }} /
-                    {{ fmtBytes(activeNode.monthly_traffic.quota_bytes) }}
-                    {{ percent(trafficPct(activeNode.monthly_traffic)) }}</span
+                  <span v-if="n.monthly_traffic"
+                    >{{ t('statusMonthPrefix') }} ↑ {{ fmtBytes(n.monthly_traffic.tx_bytes) }} ↓
+                    {{ fmtBytes(n.monthly_traffic.rx_bytes) }} · {{ fmtBytes(n.monthly_traffic.total_bytes) }} /
+                    {{ fmtBytes(n.monthly_traffic.quota_bytes) }}
+                    {{ percent(trafficPct(n.monthly_traffic)) }}</span
                   >
-                  <span v-for="d in activeNode.mounts" :key="d.mount_point"
+                  <span v-for="d in n.mounts" :key="d.mount_point"
                     >{{ d.mount_point }} · {{ fmtBytes(d.used_bytes) }} / {{ fmtBytes(d.total_bytes) }}</span
                   >
                 </div>
-
-                <div v-if="charts[activeNode.id]" class="histories">
+                <div class="admin-expand-bar" style="padding: 0 8px 8px">
+                  <nav class="range-picker">
+                    <button
+                      v-for="range in ['1h', '6h', '24h', '7d', '30d']"
+                      :key="range"
+                      :aria-pressed="(ranges[n.id] || '24h') === range"
+                      @click="loadHistory(n.id, range)"
+                    >
+                      {{ range }}
+                    </button>
+                  </nav>
+                  <span v-if="n.sanwang" class="sw-seg-inline" role="group">
+                    <button
+                      type="button"
+                      :class="{ active: nodeVer(n) === 'v4' }"
+                      @click="switchNodeVer(n, 'v4')"
+                    >
+                      {{ t('swShortV4') }}
+                    </button>
+                    <button
+                      type="button"
+                      :class="{ active: nodeVer(n) === 'v6' }"
+                      :disabled="!nodeHasV6(n)"
+                      :title="nodeHasV6(n) ? t('labelIpv6') : t('swNoIpv6Tip')"
+                      @click="switchNodeVer(n, 'v6')"
+                    >
+                      {{ t('swShortV6') }}
+                    </button>
+                  </span>
+                </div>
+                <div v-if="charts[n.id]" class="histories">
                   <MetricChart
-                    :title="t('statusCpuChart', { range: ranges[activeNode.id] || '24h' })"
-                    :timestamps="charts[activeNode.id].times"
-                    :series="[charts[activeNode.id].usage[0]]"
+                    :title="t('statusCpuChart', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="[charts[n.id].usage[0]]"
                     :fixed-max="100"
                     :format-value="fmtPctVal"
                   />
                   <MetricChart
-                    :title="t('statusRamChart', { range: ranges[activeNode.id] || '24h' })"
-                    :timestamps="charts[activeNode.id].times"
-                    :series="[charts[activeNode.id].usage[1]]"
+                    :title="t('statusRamChart', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="[charts[n.id].usage[1]]"
                     :fixed-max="100"
                     :format-value="fmtPctVal"
                   />
                   <MetricChart
-                    :title="t('statusNetworkChart', { range: ranges[activeNode.id] || '24h' })"
-                    :timestamps="charts[activeNode.id].times"
-                    :series="charts[activeNode.id].rates"
+                    :title="t('statusNetworkChart', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="charts[n.id].rates"
                     :format-value="(v) => fmtRate(v, true)"
                   />
                   <MetricChart
-                    :title="t('chartDiskIoTitle', { range: ranges[activeNode.id] || '24h' })"
-                    :timestamps="charts[activeNode.id].times"
-                    :series="charts[activeNode.id].io"
+                    :title="t('chartDiskIoTitle', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="charts[n.id].io"
                     :format-value="(v) => fmtRate(v, true)"
                   />
-                  <template v-if="activeNode.sanwang && charts[activeNode.id].carriers.timestamps.length">
+                  <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
                     <MetricChart
-                      :title="t('statusLatencyChart', { range: ranges[activeNode.id] || '24h' })"
-                      :timestamps="charts[activeNode.id].carriers.timestamps"
-                      :series="charts[activeNode.id].carriers.latencySeries"
+                      :title="t('statusLatencyChart', { range: ranges[n.id] || '24h' })"
+                      :timestamps="charts[n.id].carriers.timestamps"
+                      :series="charts[n.id].carriers.latencySeries"
                       :format-value="fmtMsVal"
                     />
                     <MetricChart
-                      :title="t('statusLossChart', { range: ranges[activeNode.id] || '24h' })"
-                      :timestamps="charts[activeNode.id].carriers.timestamps"
-                      :series="charts[activeNode.id].carriers.lossSeries"
+                      :title="t('statusLossChart', { range: ranges[n.id] || '24h' })"
+                      :timestamps="charts[n.id].carriers.timestamps"
+                      :series="charts[n.id].carriers.lossSeries"
                       :fixed-max="100"
                       :format-value="fmtPctVal"
                     />
                   </template>
                 </div>
               </div>
-            </aside>
-          </div>
-        </Transition>
+            </div>
+          </article>
+        </section>
       </template>
 
       <!-- Service Checks (completely hidden when empty; single-row style when non-empty) -->

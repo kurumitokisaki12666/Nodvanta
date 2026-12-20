@@ -68,8 +68,15 @@ function fmtTs(ts: number): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+const resolvedSeries = computed(() =>
+  props.series.map((s, idx) => ({
+    ...s,
+    color: idx === 0 && s.color.includes('--accent') ? 'var(--chart-line, var(--accent))' : s.color,
+  })),
+)
+
 const latestSummary = computed(() =>
-  props.series.map(s => {
+  resolvedSeries.value.map(s => {
     const idx = hoverIndex.value ?? s.values.length - 1
     const val = idx >= 0 && idx < s.values.length ? s.values[idx] : 0
     return { label: s.label, color: s.color, text: val == null ? '—' : props.formatValue(val) }
@@ -115,7 +122,7 @@ function onMouseMove(ev: MouseEvent) {
       <text :x="PAD_L" :y="H - 5" class="chart-axis">{{ fmtTs(timestamps[0]) }}</text>
       <text :x="W - PAD_R" :y="H - 5" text-anchor="end" class="chart-axis">{{ fmtTs(timestamps[timestamps.length - 1]) }}</text>
 
-      <template v-for="s in series" :key="s.label">
+      <template v-for="s in resolvedSeries" :key="s.label">
         <path :d="areaPath(s.values)" :fill="s.color" fill-opacity="0.12" />
         <path :d="linePath(s.values)" fill="none" :stroke="s.color" stroke-width="1.8" />
       </template>

@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod appearance;
 pub mod backup;
 mod locations;
 pub mod metrics;
@@ -206,6 +207,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/v1/bootstrap", get(bootstrap_status))
         .route("/api/v1/public/themes", get(status::themes))
+        .route(
+            "/api/v1/public/appearance",
+            get(appearance::get_public_appearance),
+        )
+        .route(
+            "/api/v1/public/appearance/background",
+            get(appearance::serve_background),
+        )
         .route("/api/v1/public/status", get(status::get_public_status))
         .route(
             "/api/v1/public/nodes/{id}/sparkline",
@@ -303,6 +312,20 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/settings",
             get(status::get_settings).put(status::update_settings),
+        )
+        .route(
+            "/api/v1/appearance",
+            get(appearance::get_appearance).put(appearance::update_appearance),
+        )
+        .route(
+            "/api/v1/appearance/background",
+            post(appearance::upload_background)
+                .delete(appearance::clear_background)
+                .layer(DefaultBodyLimit::max(appearance::MAX_BG_IMAGE_BYTES)),
+        )
+        .route(
+            "/api/v1/appearance/reset",
+            post(appearance::reset_appearance),
         )
         .route(
             "/api/v1/incidents",
@@ -3647,5 +3670,231 @@ alert_rules: []
         .await
         .unwrap();
         assert_eq!(alert_cnt.0, 1);
+    }
+
+    #[tokio::test]
+    async fn appearance_api_enforces_security_and_persistence() {
+        let app = test_app().await;
+
+        // Public GET works without auth
+        let pub_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/appearance")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_get.status(), StatusCode::OK);
+
+        // Unauthenticated PUT is rejected
+        let unauth_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/appearance")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&appearance::AppearanceConfig::default()).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_put.status(), StatusCode::UNAUTHORIZED);
+
+        let (app, cookie, csrf) = login(app).await;
+
+        // Malicious CSS (@import / url()) rejected with 400
+        let bad_css_cfg = appearance::AppearanceConfig {
+            custom_css: "@import url('https://evil.example/a.css');".into(),
+            ..Default::default()
+        };
+        let bad_css_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/appearance")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&bad_css_cfg).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_css_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Non-https background URL rejected with 400
+        let mut bad_url_cfg = appearance::AppearanceConfig::default();
+        bad_url_cfg.background.mode = "url".into();
+        bad_url_cfg.background.url = "http://127.0.0.1/secret.png".into();
+        let bad_url_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/appearance")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&bad_url_cfg).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_url_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Forged image (SVG script disguised as PNG) rejected with 400
+        let forged_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/appearance/background")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("x-filename", "bg.png")
+                    .body(Body::from(b"<svg><script>alert(1)</script></svg>".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forged_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Path traversal filename rejected with 400
+        let mut valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        valid_png.resize(32, 0);
+        let traversal_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/appearance/background")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("x-filename", "../../etc/passwd.png")
+                    .body(Body::from(valid_png.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(traversal_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Valid PNG upload succeeds and is served publicly with nosniff + CSP
+        let upload_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/appearance/background")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("x-filename", "wallpaper.png")
+                    .body(Body::from(valid_png.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upload_resp.status(), StatusCode::OK);
+        let up_bytes = to_bytes(upload_resp.into_body(), 64 * 1024).await.unwrap();
+        let up_cfg: appearance::AppearanceConfig = serde_json::from_slice(&up_bytes).unwrap();
+        assert_eq!(up_cfg.background.mode, "upload");
+        assert!(up_cfg.background.upload_id.is_some());
+
+        let serve_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/appearance/background")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(serve_resp.status(), StatusCode::OK);
+        assert_eq!(
+            serve_resp.headers().get("content-type").unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            serve_resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+
+        // Valid custom config saves and persists to public endpoint
+        let mut custom = up_cfg;
+        custom.preset = "kurumi".into();
+        custom.colors.accent = "#e11d48".into();
+        custom.layout.density = "compact".into();
+        custom.layout.radius_px = 10;
+        custom.visibility.show_provider = false;
+        custom.visibility.default_expand_nodes = true;
+        custom.custom_css = ".node-row { letter-spacing: 0.01em; }".into();
+        let put_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/appearance")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&custom).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_ok.status(), StatusCode::OK);
+
+        let pub_after = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/appearance")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_cfg: appearance::AppearanceConfig =
+            serde_json::from_slice(&to_bytes(pub_after.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(pub_cfg.preset, "kurumi");
+        assert_eq!(pub_cfg.colors.accent, "#e11d48");
+        assert_eq!(pub_cfg.layout.density, "compact");
+        assert!(!pub_cfg.visibility.show_provider);
+        assert!(pub_cfg.visibility.default_expand_nodes);
+
+        // Reset restores defaults and deletes uploaded background
+        let reset_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/appearance/reset")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset_resp.status(), StatusCode::OK);
+        let bg_gone = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/appearance/background")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg_gone.status(), StatusCode::NOT_FOUND);
     }
 }
