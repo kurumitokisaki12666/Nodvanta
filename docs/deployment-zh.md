@@ -1,6 +1,52 @@
-# 部署、升级与备份（0.0.3 / P0.2）
+# 部署、升级与备份（0.1.0 / P0 完成）
 
-当前仍是早期版本。Windows 单文件验证不代表 Linux、容器或 128MB VPS 验收；请先在隔离环境测试。安装脚本、CI/Release、数据库在线导入导出仍未完成。
+当前版本已完成 P0 阶段：内置前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）以及在线配置导出导入。
+
+## 一键安装（Linux systemd）
+
+安装脚本会自动识别 `amd64`/`arm64` 架构、从 GitHub Releases 下载对应静态二进制与 `SHA256SUMS.txt`、校验哈希、创建 `nodvanta` 系统用户、写入 `/etc/nodvanta/*.env`（0600 权限）并配置受限 systemd 服务：
+
+### 服务端（Server）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-server.sh | \
+  sudo env NODVANTA_ADMIN_PASSWORD='replace-with-a-unique-password' sh
+```
+
+### 客户端（Agent）
+
+在面板添加节点后直接复制页面给出的生产安装命令（不要使用 `cargo run`）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-agent.sh | \
+  sudo env NODVANTA_SERVER='https://monitor.example.org' \
+           NODVANTA_NODE_ID='my-vps-01' \
+           NODVANTA_NODE_TOKEN='paste-the-node-token' sh
+```
+
+## 管理员密码重置（无邮件找回）
+
+Nodvanta **不提供邮件找回密码**，界面也不保留假找回入口。如忘记管理员密码，在服务端宿主机上停止服务后执行 CLI 重置命令（会同时吊销全部活跃会话并写入审计日志）：
+
+```sh
+sudo systemctl stop nodvanta-server
+sudo -u nodvanta env DATABASE_URL='sqlite:///var/lib/nodvanta/nodvanta.db?mode=rwc' \
+  NODVANTA_ADMIN_PASSWORD='new-strong-password-12-plus' \
+  /usr/local/bin/nodvanta-server --reset-admin-password
+sudo systemctl start nodvanta-server
+```
+
+Docker 环境可执行：
+
+```sh
+docker compose run --rm -e NODVANTA_ADMIN_PASSWORD='new-strong-password-12-plus' server --reset-admin-password
+```
+
+## 在线导出 / 导入
+
+在面板 **Backup** 页面可在线导出或导入 JSON 配置包（包含节点列表、元数据与面板配置）：
+- **绝不导出明文令牌、密码哈希或会话**；
+- 导入到新实例后，新建节点默认无有效令牌（`token_hash = NULL`），页面会列出需轮换令牌的节点，轮换后重新配置 Agent 即可上线。
 
 ## 从源码构建单文件
 

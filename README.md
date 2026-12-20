@@ -1,6 +1,6 @@
 # Nodvanta
 
-Lightweight server probes and a self-hosted monitoring dashboard. Version **0.0.3** is in early development; it is not production-ready until the remaining P0/P1 phases are delivered.
+Lightweight server probes and a self-hosted monitoring dashboard. Version **0.1.0** completes P0 (embedded dashboard, CI/Release musl static binaries, one-line Linux installers, account security/audit logs, and online config export/import). P1 (extended metrics, history charts, alerts, service checks, status page) is next.
 
 ## Current implementation
 
@@ -67,9 +67,19 @@ Environment variables override file values: `NODVANTA_BIND`, `DATABASE_URL`, `NO
 
 For a non-loopback bind, set `NODVANTA_SECURE_COOKIE=true` and terminate TLS at a trusted reverse proxy. Do not trust or forward client-supplied `X-Forwarded-For` as an identity signal.
 
-## Security limitations
+## Security & password recovery
 
-The heartbeat accepts a per-node bearer token; the database stores only its SHA-256 hash. Login sessions store token hashes and expire after 12 hours. Admin write operations require a CSRF token. P0.1 applies request body and in-memory request/login rate limits. Rate-limit state is process-local, not shared across multiple server instances. No password change/recovery UI, account management, secure node install-command generator, TLS termination, audit log or session revocation UI exists yet. Use the default loopback bind for development; for remote access use TLS and do not expose the service before the remaining security/deployment review.
+The heartbeat accepts a per-node bearer token; the database stores only its SHA-256 hash. Login sessions store token hashes and expire after 12 hours. Admin write operations require a CSRF token. Rate-limit state is process-local, not shared across multiple server instances. Administrators can change their password, inspect/revoke active sessions, and review audit logs in the **Security** tab.
+
+Email password recovery is intentionally not implemented. To reset a forgotten admin password on the server host, stop the service and run:
+
+```sh
+DATABASE_URL='sqlite:///var/lib/nodvanta/nodvanta.db?mode=rwc' \
+NODVANTA_ADMIN_PASSWORD='new-strong-password-12-plus' \
+nodvanta-server --reset-admin-password
+```
+
+This updates the Argon2id hash, revokes all active sessions, and records a CLI audit entry. For remote access, always terminate TLS at a trusted reverse proxy with `NODVANTA_SECURE_COOKIE=true`.
 
 ## License
 
