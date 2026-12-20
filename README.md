@@ -2,7 +2,7 @@
 
 Lightweight, self-hosted server telemetry, service monitoring, alerting, and public status dashboard written in **Rust (Axum + SQLite)** and **Vue 3 + TypeScript** (compiled and embedded into a single server binary).
 
-Current release: **0.6.0** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
+Current release: **0.7.0** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
 
 ## Key Features
 
@@ -10,9 +10,9 @@ Current release: **0.6.0** · License: **GPL-3.0-only** · [中文部署、升�
 - **Time-series History & Charts**: SQLite raw + incremental 1m / 5m / 1h tiered rollups, configurable retention cleanup, billing-cycle monthly traffic accounting by `traffic_reset_day`, and interactive SVG history charts (`1h` / `6h` / `24h` / `7d` / `30d`).
 - **Offline State Machine & Alerts**: debounced `pending` / `online` / `suspected` / `offline` / recovery state machine, sustained-duration CPU/Memory/Disk rules, traffic quota & expiry countdown alerts (`30/7/3/1` days), cooldown/deduplication/silence/ack, and extensible notification channels (**Telegram Bot**, **SMTP Email**, **Generic Webhook**) with retry queue.
 - **Synthetic Service Checks & SSRF Guard**: HTTP (status code, keyword, latency), TCP, Ping (with TCP fallback), DNS, and real TLS SSL certificate remaining-days checks; blocks private/loopback/reserved IPs by default (configurable override).
-- **Public Status Page (`/status`)**: mobile-first frosted glassmorphism card grid (1–4 columns) with CPU/RAM/Disk progress bars, load, uptime, live rates, monthly traffic bar, expiry countdown, 1h sparklines, Uptime Kuma-style service availability bars (hidden when empty), and maintenance/outage announcements.
+- **Public Status Page (`/status`)**: high-density scannable single-row list on desktop and compact flat cards on mobile (>=2 nodes above the fold, zero nested boxes), single-line summary bar, anomaly-first ordering, single-color progress bars, 1h sparklines, Uptime Kuma-style check bars (hidden when empty), and maintenance/outage announcements.
   - **Strict privacy boundary**: `/api/v1/public/status` and `/api/v1/public/nodes/{id}/sparkline` NEVER expose IP addresses, hostnames, private notes, prices, or tokens, and return `404` for non-public nodes. OS/arch, provider, and expiry visibility are toggleable by the admin (`public_show_os`, `public_show_provider`, `public_show_expiry`).
-- **UI & Themes**: default frosted dark glassmorphism (`glass`) plus `dark` and `light` themes, custom CSS-variable import, Simplified Chinese (`zh-CN`) default with English (`en`) switch, fleet search/filter/sort/region view, and PWA manifest/service worker.
+- **UI & Themes**: restrained flat dark (`dark`, default), `light`, and `kurumi` (「狂三」 subtle crimson accent + 16px ticking clock dial) themes with zero gradients/glows, `tabular-nums`, data-driven `prefers-reduced-motion`-safe animations, Simplified Chinese (`zh-CN`) default with English (`en`) switch, fleet search/filter/sort/region view, and PWA manifest/service worker.
 - **Security, Portability & Automation**: Argon2id admin auth, HttpOnly/SameSite sessions, CSRF protection, active session revocation, persistent audit log, online JSON backup export/import (no plaintext tokens), Config-as-Code YAML export/import, SHA-256 hashed read-only API tokens (`ndv_ro_*`), whitelisted preset tasks, route trace (`mtr`/`traceroute`), IP quality check, and GitHub Actions external watchdog template.
 - **Intentional Omission**: Web SSH is intentionally omitted because browser-to-host shell access is not shipped without secondary MFA and isolated PTY sandboxing.
 

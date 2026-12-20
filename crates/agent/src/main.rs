@@ -133,12 +133,7 @@ async fn main() -> Result<()> {
             .collect();
         let cpu_percent = system.global_cpu_usage().clamp(0.0, 100.0);
 
-        let load_avg = if cfg!(windows) {
-            None
-        } else {
-            let la = System::load_average();
-            Some([la.one, la.five, la.fifteen])
-        };
+        let load_avg = read_load_average();
 
         let telemetry = Telemetry {
             hostname: System::host_name().unwrap_or_else(|| node_id.clone()),
@@ -348,6 +343,53 @@ pub fn compute_rate_bps(prev: u64, current: u64, elapsed_secs: f64) -> u64 {
         return 0;
     }
     ((current - prev) as f64 / elapsed_secs).round() as u64
+}
+
+pub fn parse_proc_loadavg(content: &str) -> Option<[f64; 3]> {
+    let mut parts = content.split_whitespace();
+    let one: f64 = parts.next()?.parse().ok()?;
+    let five: f64 = parts.next()?.parse().ok()?;
+    let fifteen: f64 = parts.next()?.parse().ok()?;
+    if [one, five, fifteen]
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0)
+    {
+        Some([one, five, fifteen])
+    } else {
+        None
+    }
+}
+
+fn read_load_average() -> Option<[f64; 3]> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/loadavg") {
+            if let Some(parsed) = parse_proc_loadavg(&content) {
+                return Some(parsed);
+            }
+        }
+        // Fallback to libc::getloadavg checking exact return code (never fabricate [0,0,0])
+        let mut avg = [0.0f64; 3];
+        let rc = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+        if rc == 3 && avg.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Some(avg);
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let mut avg = [0.0f64; 3];
+        let rc = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+        if rc == 3 && avg.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            Some(avg)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 fn count_processes() -> u32 {
@@ -591,6 +633,17 @@ mod tests {
         // Counter reset returns 0 instead of underflowing
         assert_eq!(compute_rate_bps(5000, 100, 5.0), 0);
         assert_eq!(compute_rate_bps(100, 500, 0.0), 0);
+    }
+
+    #[test]
+    fn parses_proc_loadavg_and_rejects_malformed() {
+        assert_eq!(
+            parse_proc_loadavg("0.42 0.35 0.28 1/128 4567\n"),
+            Some([0.42, 0.35, 0.28])
+        );
+        assert_eq!(parse_proc_loadavg(""), None);
+        assert_eq!(parse_proc_loadavg("NaN 0.1 0.2"), None);
+        assert_eq!(parse_proc_loadavg("-1.0 0.1 0.2"), None);
     }
 
     #[test]

@@ -136,7 +136,11 @@ const emptyMeta = (): Meta => ({
 const tab = ref<Tab>('nodes')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
 const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
-const theme = ref<string>(localStorage.getItem('nodvanta_theme') || 'glass')
+const theme = ref<string>(
+  ['dark', 'light', 'kurumi'].includes(localStorage.getItem('nodvanta_theme') || '')
+    ? (localStorage.getItem('nodvanta_theme') as string)
+    : 'dark',
+)
 const t = (key: string) => translate(lang.value, key)
 
 function toggleLang() {
@@ -151,16 +155,17 @@ function setTheme(next: string) {
 }
 
 function toggleTheme() {
-  setTheme(theme.value === 'glass' ? 'dark' : theme.value === 'dark' ? 'light' : 'glass')
+  setTheme(theme.value === 'dark' ? 'kurumi' : theme.value === 'kurumi' ? 'light' : 'dark')
 }
 
 const themeButtonLabel = computed(() => {
-  if (theme.value === 'glass') return lang.value === 'zh' ? '毛玻璃' : 'Glass'
-  if (theme.value === 'dark') return lang.value === 'zh' ? '深色' : 'Dark'
-  return lang.value === 'zh' ? '浅色' : 'Light'
+  if (theme.value === 'kurumi') return lang.value === 'zh' ? '狂三' : 'Kurumi'
+  if (theme.value === 'light') return lang.value === 'zh' ? '浅色' : 'Light'
+  return lang.value === 'zh' ? '深色' : 'Dark'
 })
 
-const barClass = (pctVal: number) => (pctVal >= 90 ? 'danger' : pctVal >= 75 ? 'warn' : '')
+const barClass = (pctVal: number, isCpu = false) =>
+  pctVal >= 90 ? 'danger' : pctVal >= 80 ? 'warn' : isCpu ? 'is-cpu' : ''
 
 function applyCustomTheme(vars: Record<string, string>) {
   for (const [k, v] of Object.entries(vars)) {
@@ -921,34 +926,20 @@ onMounted(() => {
         <template v-else>
           <div class="page-head">
             <div>
-              <div class="eyebrow">{{ t('overviewEyebrow') }}</div>
-              <h1>{{ t('overviewTitle1') }}<em>{{ t('overviewTitle2') }}</em></h1>
+              <h1>{{ t('nodes') }}</h1>
               <p>{{ t('overviewDesc') }}</p>
             </div>
-            <button class="refresh" @click="refresh">↻ &nbsp; {{ t('refresh') }}</button>
+            <button class="refresh" @click="refresh">↻ {{ t('refresh') }}</button>
           </div>
 
-          <div class="stats">
-            <article class="stat-card">
-              <span>{{ t('registeredNodes') }}</span>
-              <strong>{{ nodes.length.toString().padStart(2, '0') }}</strong>
-              <small>AVG CPU: {{ cpuAverage }}%</small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('currentlyOnline') }}</span>
-              <strong class="green">{{ onlineCount.toString().padStart(2, '0') }}</strong>
-              <small>{{ nodes.length - onlineCount }} offline / pending</small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('activeAlerts') }}</span>
-              <strong :class="alertSummary.firing_count ? 'red' : 'green'">{{ alertSummary.active_count.toString().padStart(2, '0') }}</strong>
-              <small>{{ alertSummary.firing_count }} firing · {{ alertSummary.acknowledged_count }} ack</small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('monthlyCost') }}</span>
-              <strong class="cost-val">{{ monthlyCostSummary }}</strong>
-              <small>Normalized from billing cycles</small>
-            </article>
+          <div class="summary-strip">
+            <span class="summary-item">{{ t('currentlyOnline') }} <strong class="green">{{ onlineCount }}/{{ nodes.length }}</strong></span>
+            <span class="summary-sep">·</span>
+            <span class="summary-item">平均 CPU <strong>{{ cpuAverage }}%</strong></span>
+            <span class="summary-sep">·</span>
+            <span class="summary-item">{{ t('activeAlerts') }} <strong :class="alertSummary.firing_count ? 'red' : ''">{{ alertSummary.active_count }}</strong></span>
+            <span class="summary-sep">·</span>
+            <span class="summary-item">{{ t('monthlyCost') }} <strong>{{ monthlyCostSummary }}</strong></span>
           </div>
 
           <section class="panel">
@@ -1028,7 +1019,6 @@ onMounted(() => {
                 <tbody>
                   <tr v-for="node in filteredNodes" :key="node.id">
                     <td class="clickable-cell" @click="openNodeDetail(node)">
-                      <b class="node-avatar">{{ (node.telemetry?.hostname || node.id).slice(0, 1).toUpperCase() }}</b>
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                         <small>
@@ -1045,7 +1035,7 @@ onMounted(() => {
                     <td>
                       <template v-if="node.telemetry">
                         <div>{{ node.telemetry.cpu_percent.toFixed(1) }}%</div>
-                        <div class="inline-bar"><div class="bar-fill" :class="barClass(node.telemetry.cpu_percent)" :style="{ width: `${Math.min(100, node.telemetry.cpu_percent)}%` }"></div></div>
+                        <div class="inline-bar"><div class="bar-fill" :class="barClass(node.telemetry.cpu_percent, true)" :style="{ width: `${Math.min(100, node.telemetry.cpu_percent)}%` }"></div></div>
                       </template>
                       <template v-else>—</template>
                     </td>
@@ -1265,7 +1255,7 @@ onMounted(() => {
       </template>
 
       <footer class="footer">
-        <span>© 2026 NODVANTA</span>
+        <span>© 2026 NODVANTA v0.7.0</span>
         <span>SECURE SESSION · API <b class="green">CONNECTED</b></span>
       </footer>
     </section>

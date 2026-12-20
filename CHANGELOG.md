@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 - 2026-12-20
+- Visual & Hierarchy Redesign: Remove all gradients, glow shadows, and large-area glassmorphism in favor of a restrained flat dark slate aesthetic (`#0e1116` / `#151921` / `1px` hairline borders / `6–8px` radius) with a single online-green accent (warning amber >80%, danger red >90% / offline / <7d expiry) and `tabular-nums` typography.
+- Kurumi Theme (`狂三`): Add optional `kurumi` theme keeping the same quiet dark base with deep crimson accents only on logo, online dot, active links, primary bar, and a minimalist 16px ticking clock dial (respects `prefers-reduced-motion`).
+- Scannable Information Hierarchy: Redesign `/status` desktop into a high-density single-row-per-node list with inline expandable detail drawers and tail sparklines; redesign mobile into compact flat cards (no nested boxes, >=2 nodes visible above the fold); collapse top KPI cards into a single-line summary bar; sort abnormal nodes (offline, disk >85%, expiry <7d) to the top; sync admin fleet view to the same flat visual language.
+- Data-Driven Motion: Add staggered entrance, smooth progress bar width transitions, status-change ripple ring, numeric update tick highlight, and full `prefers-reduced-motion` support (transform/opacity only, no infinite background loops).
+- Agent `load_avg` Fix: Read Linux `/proc/loadavg` directly with `libc::getloadavg` return-code-checked fallback; return `None` (rendered as `—`) when unavailable instead of fabricating `[0, 0, 0]`.
+- Version Unification: Align version to `0.7.0` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, and frontend UI.
+
 ## 0.6.0 - 2026-12-20
 - Status Page & API: Expand `/api/v1/public/status` (additive, backward-compatible) with `load_avg`, `uptime_seconds`, `network_rx_bps`, `network_tx_bps`, `mem_used/total`, `disk_used/total`, `monthly_traffic`, `expires_on`/`days_until_expiry`, `provider`, `os_name`, `arch`, `last_seen_seconds_ago`, 1h downsampled `sparkline`, top `summary`, and service check segmented `history_bars`.
 - Privacy & Rate Limiting: Add rate-limited `/api/v1/public/nodes/{id}/sparkline` (returns 404 for non-public nodes), admin privacy toggles (`public_show_os`, `public_show_provider`, `public_show_expiry`), and strict stripping of IP, hostname, notes, and tokens from all public endpoints.

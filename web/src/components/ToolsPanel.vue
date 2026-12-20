@@ -221,9 +221,9 @@ onMounted(() => {
     <div class="eyebrow">APPEARANCE &amp; PWA</div>
     <h2>Theme presets &amp; custom CSS variables</h2>
     <div class="policy-row">
-      <button class="nav-pill" :class="{ active: currentTheme === 'dark' }" @click="emit('setTheme', 'dark')">Dark</button>
-      <button class="nav-pill" :class="{ active: currentTheme === 'light' }" @click="emit('setTheme', 'light')">Light</button>
-      <button class="nav-pill" :class="{ active: currentTheme === 'glass' }" @click="emit('setTheme', 'glass')">Glassmorphism</button>
+      <button class="nav-pill" :class="{ active: currentTheme === 'dark' }" @click="emit('setTheme', 'dark')">深色 (默认)</button>
+      <button class="nav-pill" :class="{ active: currentTheme === 'kurumi' }" @click="emit('setTheme', 'kurumi')">狂三 (酒红强调)</button>
+      <button class="nav-pill" :class="{ active: currentTheme === 'light' }" @click="emit('setTheme', 'light')">浅色</button>
     </div>
     <div class="sec-form" style="margin-top: 12px">
       <label>Custom theme variables JSON<input v-model="customThemeJson" /></label>
