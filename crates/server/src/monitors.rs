@@ -896,6 +896,15 @@ pub async fn delete_check(
     if res.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    for metric in ["locations.any", "locations.all"] {
+        let _ = alerts::resolve_external_alert(
+            &state.db,
+            "Deleted check",
+            metric,
+            &format!("locations:{id}"),
+        )
+        .await;
+    }
     let _ = sqlx::query("DELETE FROM service_check_results WHERE check_id = ?")
         .bind(id)
         .execute(&state.db)

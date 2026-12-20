@@ -35,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
         .or(file.database_url)
         .unwrap_or_else(|| "sqlite://nodvanta.db?mode=rwc".into());
     let db = connect_and_migrate(&db_url).await?;
+    nodvanta_server::vault::initialize(&db).await?;
     if reset_password_mode {
         let password = env::var("NODVANTA_ADMIN_PASSWORD").map_err(|_| {
             anyhow::anyhow!(

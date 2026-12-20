@@ -26,6 +26,7 @@ type AlertEvent = {
 }
 
 type Channel = {
+ failed:boolean
   id: number
   name: string
   kind: string
@@ -56,7 +57,9 @@ const ruleForm = ref({
   enabled: true,
 })
 
+const providers={wecom:'企业微信',dingtalk:'钉钉',feishu:'飞书',discord:'Discord',slack:'Slack',bark:'Bark',serverchan:'Server酱',gotify:'Gotify',ntfy:'ntfy'}
 const channelForm = ref({
+  token:'',
   name: '',
   kind: 'webhook',
   url: '',
@@ -158,7 +161,9 @@ async function createChannel() {
   err.value = ''
   msg.value = ''
   let config: Record<string, unknown> = {}
-  if (channelForm.value.kind === 'webhook') {
+  if(channelForm.value.kind in providers){
+     config={url:channelForm.value.url,token:channelForm.value.token}
+  }else if (channelForm.value.kind === 'webhook') {
     config = {
       url: channelForm.value.url,
       secret_header: channelForm.value.secret_header,
@@ -190,6 +195,8 @@ async function createChannel() {
       }),
     })
     channelForm.value.name = ''
+    channelForm.value.url=''
+    channelForm.value.token=''
     channelForm.value.bot_token = ''
     channelForm.value.password = ''
     channelForm.value.secret_value = ''
@@ -206,6 +213,8 @@ async function testChannel(id: number) {
   try {
     const r = await props.request(`/api/v1/notification-channels/${id}/test`, { method: 'POST' })
     const res = (await r.json()) as { ok: boolean; error?: string }
+    const channel=channels.value.find(c=>c.id===id)
+    if(channel)channel.failed=!res.ok
     if (res.ok) msg.value = 'Test notification sent successfully.'
     else err.value = `Test failed: ${res.error || 'unknown error'}`
   } catch (e) {
@@ -362,13 +371,18 @@ onMounted(() => {
         <label>Channel name<input v-model="channelForm.name" required placeholder="Ops Telegram / Webhook" /></label>
         <label>
           Channel type
-          <select v-model="channelForm.kind">
+          <select v-model="channelForm.kind" @change="channelForm.token='';channelForm.url=''">
             <option value="webhook">Webhook (HTTP POST)</option>
             <option value="telegram">Telegram Bot</option>
+            <option v-for="(label,key) in providers" :key="key" :value="key">{{label}}</option>
             <option value="email">Email (SMTP)</option>
           </select>
         </label>
-        <template v-if="channelForm.kind === 'webhook'">
+        <template v-if="channelForm.kind in providers">
+          <label>HTTPS endpoint<input type="password" v-model="channelForm.url" required autocomplete="off"/></label>
+          <label v-if="['gotify','ntfy'].includes(channelForm.kind)">Token<input type="password" v-model="channelForm.token" autocomplete="off"/></label>
+        </template>
+        <template v-else-if="channelForm.kind === 'webhook'">
           <label>Webhook URL<input v-model="channelForm.url" type="url" required placeholder="https://hooks.example.org/nodvanta" /></label>
           <label>Secret header (optional)<input v-model="channelForm.secret_header" placeholder="X-Nodvanta-Secret" /></label>
           <label>Secret value (optional)<input v-model="channelForm.secret_value" type="password" /></label>
@@ -403,7 +417,7 @@ onMounted(() => {
           <tr v-for="c in channels" :key="c.id">
             <td>{{ c.name }}</td>
             <td><code>{{ c.kind }}</code></td>
-            <td>{{ c.enabled ? 'Enabled' : 'Disabled' }}</td>
+            <td :class="{red:c.failed}">{{ c.failed ? '发送失败' : c.enabled ? 'Enabled' : 'Disabled' }}</td>
             <td>
               <button class="mini" @click="testChannel(c.id)">Test send</button>
               <button class="mini danger" @click="deleteChannel(c.id)">Delete</button>

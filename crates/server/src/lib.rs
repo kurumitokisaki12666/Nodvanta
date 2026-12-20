@@ -1,11 +1,16 @@
 pub mod alerts;
 pub mod backup;
+mod locations;
 pub mod metrics;
 pub mod monitors;
 pub mod notify;
+mod otp;
 pub mod p2;
+mod providers;
+mod push;
 pub mod security;
 pub mod status;
+pub mod vault;
 
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -68,6 +73,8 @@ pub struct CurrentSession {
 
 #[derive(Deserialize)]
 struct LoginRequest {
+    #[serde(default)]
+    otp: String,
     username: String,
     password: String,
 }
@@ -198,6 +205,7 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/v1/bootstrap", get(bootstrap_status))
+        .route("/api/v1/public/themes", get(status::themes))
         .route("/api/v1/public/status", get(status::get_public_status))
         .route(
             "/api/v1/public/nodes/{id}/sparkline",
@@ -213,6 +221,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/auth/login", post(login));
     let authenticated = Router::new()
+        .route("/api/v1/push/key", get(push::public_key))
+        .route(
+            "/api/v1/push/subscription",
+            post(push::subscribe).delete(push::remove),
+        )
+        .route("/api/v1/auth/totp", get(otp::enabled).post(otp::bind))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/password", post(security::change_password))
@@ -275,6 +289,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/checks/{id}",
             put(monitors::update_check).delete(monitors::delete_check),
         )
+        .route(
+            "/api/v1/checks/{id}/locations",
+            get(locations::list).put(locations::assign),
+        )
         .route("/api/v1/checks/{id}/run", post(monitors::run_check_now))
         .route("/api/v1/checks/{id}/history", get(monitors::check_history))
         .route(
@@ -310,6 +328,10 @@ pub fn router(state: AppState) -> Router {
             require_session,
         ));
     let heartbeat_router = Router::new()
+        .route(
+            "/api/v1/nodes/{id}/probes",
+            get(locations::jobs).post(locations::report),
+        )
         .route("/api/v1/nodes/{id}/heartbeat", post(heartbeat))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -433,6 +455,9 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
         loop {
             interval.tick().await;
+            if let Err(err) = locations::evaluate(&monitor_db).await {
+                tracing::warn!(%err,"location alerts");
+            }
             if let Err(err) = monitors::run_due_checks(&monitor_db).await {
                 tracing::warn!(%err, "failed to run service checks");
             }
@@ -519,6 +544,24 @@ async fn login(
         .await;
         return Err(StatusCode::UNAUTHORIZED);
     }
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Err(code) = otp::check(&mut tx, &input.otp).await {
+        drop(tx);
+        let _ = record_audit(
+            &state.db,
+            "anonymous",
+            "auth.totp_failed",
+            "admin",
+            &peer.0,
+            "invalid or reused code",
+        )
+        .await;
+        return Err(code);
+    }
     let token = random_secret(64);
     let token_hash = hash_secret(&token);
     let session_id = random_secret(24);
@@ -543,9 +586,11 @@ async fn login(
     .bind(&session_id)
     .bind(&peer.0)
     .bind(&user_agent)
-    .execute(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+.execute(&mut *tx)
+.await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let _ = record_audit(
         &state.db,
         "admin",

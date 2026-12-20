@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import Locations from './Locations.vue'
 import MetricChart from './MetricChart.vue'
 
 type ServiceCheck = {
@@ -399,7 +400,7 @@ onMounted(() => {
           <tr v-for="c in checks" :key="c.id">
             <td>{{ c.name }} <small v-if="c.public" class="green">[public]</small></td>
             <td><code>{{ c.kind }}</code></td>
-            <td>{{ c.target }}</td>
+            <td>{{ c.target }}<Locations v-if="c.kind!=='ssl'" :id="c.id" :request="request"/></td>
             <td>
               <span class="status" :class="c.last_status === 'up' ? 'is-online' : 'is-offline'">
                 <i></i>{{ c.last_status }}

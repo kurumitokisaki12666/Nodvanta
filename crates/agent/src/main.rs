@@ -47,6 +47,7 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(10))
         .build()?;
 
+    probes::start(heartbeat_url.clone(), token.clone());
     let mut system = System::new_with_specifics(
         RefreshKind::nothing()
             .with_cpu(CpuRefreshKind::everything())
@@ -1198,3 +1199,5 @@ mod tests {
         assert_eq!(normalize_tcp_target("202.96.209.5:443"), "202.96.209.5:443");
     }
 }
+
+mod probes;

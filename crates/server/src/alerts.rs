@@ -710,12 +710,13 @@ pub async fn trigger_external_alert(
     let res = sqlx::query(
         "INSERT INTO alert_events(
             rule_id, rule_name, metric, target_key, status, severity, message, triggered_at, last_notified_at
-         ) VALUES(NULL, ?, ?, ?, 'firing', 'warning', ?, ?, ?)",
+         ) VALUES(NULL, ?, ?, ?, 'firing', ?, ?, ?, ?)",
     )
     .bind(rule_name)
     .bind(metric)
     .bind(target_key)
-    .bind(message)
+.bind(if metric=="locations.all"{"critical"}else{"warning"})
+.bind(message)
     .bind(&now_str)
     .bind(&now_str)
     .execute(db)

@@ -1,0 +1,11 @@
+{
+  "name": "Lagoon",
+  "author": "Nodvanta",
+  "version": "1.0.0",
+  "variables": {
+    "--accent": "#52c7ca",
+    "--bg-base": "#0a151b",
+    "--surface": "#13252c",
+    "--surface-hover": "#203741"
+  }
+}

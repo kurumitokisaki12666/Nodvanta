@@ -373,6 +373,7 @@ async fn daily_coverage(
 }
 
 pub async fn public_metrics(
+    Query(query): Query<metrics::MetricsQuery>,
     State(state): State<AppState>,
     Extension(peer): Extension<PeerIp>,
     Path(id): Path<String>,
@@ -382,7 +383,7 @@ pub async fn public_metrics(
         State(state),
         Path(id),
         Query(metrics::MetricsQuery {
-            range: Some("24h".into()),
+            range: query.range.or_else(|| Some("24h".into())),
         }),
     )
     .await
@@ -817,7 +818,11 @@ pub async fn update_settings(
     Extension(peer): Extension<PeerIp>,
     Json(input): Json<BTreeMap<String, String>>,
 ) -> Result<StatusCode, StatusCode> {
-    if input.len() > 100 {
+    if input
+        .get("theme_registry")
+        .is_some_and(|v| registry(v).is_none())
+        || input.len() > 100
+    {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let now = Utc::now().to_rfc3339();
@@ -1004,4 +1009,87 @@ mod tests {
         assert!((monthly_normalized_cost(240.0, "biennial") - 10.0).abs() < 0.01);
         assert_eq!(monthly_normalized_cost(-5.0, "monthly"), 0.0);
     }
+}
+
+pub async fn themes(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let value = read_string_setting(&state.db, "theme_registry", "").await;
+    Json(registry(&value).unwrap_or_else(|| serde_json::json!({"packs":[],"active":"dark"})))
+}
+
+fn registry(raw: &str) -> Option<serde_json::Value> {
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Registry {
+        active: String,
+        packs: Vec<Pack>,
+    }
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pack {
+        name: String,
+        author: String,
+        version: String,
+        variables: BTreeMap<String, String>,
+    }
+    let data: Registry = serde_json::from_str(raw).ok()?;
+    let mut names = std::collections::HashSet::from(["dark", "light", "kurumi", "frost"]);
+    let allowed = [
+        "bg-base",
+        "surface",
+        "surface-subtle",
+        "surface-hover",
+        "input-bg",
+        "text-primary",
+        "text-secondary",
+        "text-muted",
+        "border",
+        "border-strong",
+        "accent",
+        "accent-muted",
+        "accent-border",
+        "bar-normal",
+        "bar-cpu",
+        "track-bg",
+        "warn",
+        "danger",
+    ];
+    for pack in &data.packs {
+        if !names.insert(&pack.name)
+            || [&pack.name, &pack.author].iter().any(|v| {
+                v.is_empty()
+                    || v.trim() != v.as_str()
+                    || v.chars().count() > 40
+                    || v.chars()
+                        .any(|c| !c.is_alphanumeric() && !" ._-".contains(c))
+            })
+            || pack.version.split('.').count() != 3
+            || pack
+                .version
+                .split('.')
+                .any(|n| n.is_empty() || n.len() > 4 || !n.bytes().all(|b| b.is_ascii_digit()))
+            || pack.variables.is_empty()
+            || pack.variables.iter().any(|(k, v)| {
+                !k.strip_prefix("--").is_some_and(|n| allowed.contains(&n))
+                    || v.len() != 7
+                    || !v
+                        .strip_prefix('#')
+                        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+        {
+            return None;
+        }
+    }
+    if !names.contains(data.active.as_str()) {
+        return None;
+    }
+    serde_json::to_value(data).ok()
+}
+#[test]
+fn registry_allows_only_palette() {
+    let valid=serde_json::json!({"active":"Sky","packs":[{"name":"Sky","author":"N","version":"1.0.0","variables":{"--accent":"#00ccaa"}}]}).to_string();
+    assert!(registry(&valid).is_some());
+    for bad in ["url(https://example.org)", "<script>", "var(--bg-base)"] {
+        assert!(registry(&valid.replace("#00ccaa", bad)).is_none())
+    }
+    assert!(registry(&valid.replace("--accent", "--evil")).is_none())
 }

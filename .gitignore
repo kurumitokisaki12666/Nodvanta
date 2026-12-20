@@ -5,3 +5,8 @@
 /web/node_modules/
 /web/dist/
 /web/*.tsbuildinfo
+
+nodvanta.key
+
+.wrangler/
+.dev.vars

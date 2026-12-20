@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0 - 2026-12-21
+- Add offline region maps, five linked history ranges with disk I/O, compact container rows and validated JSON/ZIP palettes.
+- Add nine notification integrations, encrypted settings, opt-in agent check locations with graded alerts, admin TOTP, Web Push and a standalone Worker.
+- Back up the database before upgrade and preserve nodvanta.key after migration. Web SSH is unavailable. See [setup, local evidence and remaining checks](docs/status-0.9.0.md).
+
 ## 0.8.2 - 2026-12-21
 - Replace letter marks and nested mobile layouts with a responsive status list, inline carrier loss and latency, per-resource usage, reporting age and a CPU trend.
 - Add a public-only 24h metrics view and UTC heartbeat coverage from hourly rollups. Empty days stay unknown. Kernel follows OS visibility. Mount paths and usage are opt-in.

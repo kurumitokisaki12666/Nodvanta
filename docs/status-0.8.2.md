@@ -2,6 +2,8 @@
 
 ## 借鉴对照表
 
+[0.9.0 增补 Beszel 对照与截图](status-0.9.0.md)
+
 行号对应 v0.8.2。样式位于 [status.css](../web/src/styles/status.css)，模板位于 [PublicStatusView.vue](../web/src/components/PublicStatusView.vue)。所有组件均由项目自行实现。
 
 | 来源 | 借鉴手法 | 代码位置 | 舍弃内容与原因 |

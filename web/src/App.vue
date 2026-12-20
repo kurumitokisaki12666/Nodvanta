@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import {applyTheme,builtins,packs,loadThemes} from "./themes"
 import { computed, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
+import OtpPanel from "./components/OtpPanel.vue"
 import ToolsPanel from './components/ToolsPanel.vue'
 import { translate, type Lang } from './i18n'
 
@@ -85,6 +87,8 @@ type Node = {
 }
 type AlertSummary = { active_count: number; firing_count: number; acknowledged_count: number }
 type MetricPoint = {
+  io_read: number|null
+  io_write: number|null
   ts: number
   cpu_percent: number
   cpu_max: number
@@ -158,7 +162,7 @@ const tab = ref<Tab>('nodes')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
 const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
 const theme = ref<string>(
-  ['dark', 'light', 'kurumi'].includes(localStorage.getItem('nodvanta_theme') || '')
+  builtins.includes(localStorage.getItem('nodvanta_theme') || '')
     ? (localStorage.getItem('nodvanta_theme') as string)
     : 'dark',
 )
@@ -172,14 +176,17 @@ function toggleLang() {
 function setTheme(next: string) {
   theme.value = next
   localStorage.setItem('nodvanta_theme', next)
-  document.documentElement.dataset.theme = next
+  applyTheme(next)
 }
 
 function toggleTheme() {
-  setTheme(theme.value === 'dark' ? 'kurumi' : theme.value === 'kurumi' ? 'light' : 'dark')
+  const keys=[...builtins,...packs.value.map(p=>p.name)]
+  setTheme(keys[(keys.indexOf(theme.value)+1)%keys.length])
 }
 
 const themeButtonLabel = computed(() => {
+  if(theme.value==='frost')return lang.value==='zh'?'磨砂':'Frost'
+  if(!builtins.includes(theme.value))return theme.value
   if (theme.value === 'kurumi') return lang.value === 'zh' ? '狂三' : 'Kurumi'
   if (theme.value === 'light') return lang.value === 'zh' ? '浅色' : 'Light'
   return lang.value === 'zh' ? '深色' : 'Dark'
@@ -187,14 +194,6 @@ const themeButtonLabel = computed(() => {
 
 const barClass = (pctVal: number, isCpu = false) =>
   pctVal >= 90 ? 'danger' : pctVal >= 80 ? 'warn' : isCpu ? 'is-cpu' : ''
-
-function applyCustomTheme(vars: Record<string, string>) {
-  for (const [k, v] of Object.entries(vars)) {
-    if (k.startsWith('--') && typeof v === 'string') {
-      document.documentElement.style.setProperty(k, v)
-    }
-  }
-}
 
 // Fleet filters, sorting & region view
 const searchQuery = ref('')
@@ -209,7 +208,7 @@ const sessions = ref<SessionInfo[]>([])
 const auditLogs = ref<AuditEntry[]>([])
 const csrf = ref('')
 const loggedIn = ref(false)
-const loginForm = ref({ username: 'admin', password: '' })
+const loginForm = ref({ username: 'admin', password: '',otp:'' })
 const error = ref('')
 const statusMsg = ref('')
 const loading = ref(true)
@@ -252,6 +251,10 @@ const memChartSeries = computed(() => [
       ) ?? [],
   },
 ])
+const ioSeries = computed(()=>[
+ { label:'Read',color:'var(--accent)',values:metricsSeries.value?.points.map(p=>p.io_read)??[] },
+ { label:'Write',color:'var(--text-secondary)',values:metricsSeries.value?.points.map(p=>p.io_write)??[] },
+])
 const diskChartSeries = computed(() => [
   {
     label: 'Disk',
@@ -287,7 +290,7 @@ async function loadNodeMetrics() {
   if (!selectedNodeId.value || !loggedIn.value) return
   metricsLoading.value = true
   try {
-    const swRange = metricRange.value === '1h' ? '24h' : metricRange.value
+    const swRange = metricRange.value
     const [r, swr] = await Promise.all([
       request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/metrics?range=${metricRange.value}`),
       request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/sanwang?range=${swRange}`),
@@ -501,13 +504,13 @@ async function login() {
     })
     if (!r.ok) {
       throw new Error(
-        r.status === 429 ? 'Too many attempts. Wait before trying again.' : 'Invalid username or password.',
+        r.status === 429 ? 'Too many attempts. Wait before trying again.' : 'Invalid credentials or TOTP.',
       )
     }
     const result = (await r.json()) as { csrf_token: string }
     csrf.value = result.csrf_token
     loggedIn.value = true
-    loginForm.value.password = ''
+    loginForm.value.password = '';loginForm.value.otp=''
     await refresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Login failed'
@@ -756,7 +759,13 @@ async function submitImport() {
 }
 
 onMounted(() => {
-  document.documentElement.dataset.theme = theme.value
+  applyTheme(theme.value)
+  void loadThemes().then(active=>{
+    const saved=localStorage.getItem('nodvanta_theme')??''
+    const keys=[...builtins,...packs.value.map(p=>p.name)]
+    theme.value=keys.includes(saved)?saved:keys.includes(active)?active:'dark'
+    applyTheme(theme.value)
+  }).catch(()=>applyTheme(theme.value))
   if (isPublicStatusRoute.value) {
     loading.value = false
     return
@@ -787,6 +796,7 @@ onMounted(() => {
       <p class="hint">{{ lang === 'zh' ? '登录以管理服务器探针、检测任务与告警规则。' : 'Sign in to manage your server probes.' }}</p>
       <label>{{ lang === 'zh' ? '用户名' : 'Username' }}<input v-model="loginForm.username" autocomplete="username" required /></label>
       <label>{{ lang === 'zh' ? '密码' : 'Password' }}<input v-model="loginForm.password" type="password" autocomplete="current-password" required minlength="12" /></label>
+<label>TOTP · 仅绑定后填写<input v-model="loginForm.otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"/></label>
       <p v-if="error" class="error">{{ error }}</p>
       <button class="primary" :disabled="loading">{{ loading ? (lang === 'zh' ? '加载中…' : 'Loading…') : t('signIn') }}</button>
       <p class="hint recovery-note">
@@ -909,6 +919,7 @@ onMounted(() => {
             <MetricChart title="CPU Utilization (%)" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart title="Memory Utilization (%)" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart title="Network Throughput (B/s)" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
+            <MetricChart title="Disk I/O" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
             <MetricChart title="Disk Utilization (%)" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart
               v-if="sanwangChart.timestamps.length"
@@ -981,17 +992,16 @@ onMounted(() => {
               </div>
             </div>
             <div class="table-wrap">
-              <table>
+              <table class="containers">
                 <thead>
-                  <tr><th>ID</th><th>NAME</th><th>STATUS</th><th>CPU</th><th>MEMORY</th></tr>
+                  <tr><th>NAME</th><th>STATUS</th><th>CPU</th><th>MEMORY</th><th>ID</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
-                    <td><code>{{ c.id }}</code></td>
                     <td>{{ c.name }}</td>
                     <td>{{ c.status }}</td>
                     <td>{{ c.cpu_percent.toFixed(1) }}%</td>
-                    <td>{{ c.mem_usage }}</td>
+                    <td>{{ c.mem_usage }}</td><td><code>{{ c.id }}</code></td>
                   </tr>
                 </tbody>
               </table>
@@ -1198,11 +1208,12 @@ onMounted(() => {
 
       <!-- P2 TOOLS TAB -->
       <template v-else-if="tab === 'tools'">
-        <ToolsPanel :request="request" :current-theme="theme" @set-theme="setTheme" @apply-custom-theme="applyCustomTheme" />
+        <ToolsPanel :request="request" :current-theme="theme" @set-theme="setTheme" />
       </template>
 
       <!-- SECURITY TAB -->
       <template v-else-if="tab === 'security'">
+<OtpPanel :request="request"/>
         <div class="page-head">
           <div>
             <div class="eyebrow">ACCOUNT SECURITY <span>·</span> AUDIT</div>

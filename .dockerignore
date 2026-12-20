@@ -7,3 +7,7 @@ web/*.tsbuildinfo
 *.db-*
 .env
 backups
+
+**/nodvanta.key
+**/.dev.vars
+**/.wrangler

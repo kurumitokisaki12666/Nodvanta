@@ -486,3 +486,18 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
+
+.status-shell nav button[aria-pressed=true]{color:var(--text-primary);background:var(--surface-hover)}
+.status-shell .range-picker {gap:2px}
+.status-shell .histories .chart-card,.charts-grid .chart-card {background:var(--surface-subtle);border:none;padding:12px}
+.charts-grid .chart-svg,.histories .chart-svg {max-height:150px}
+.containers :is(th,td){padding:6px 10px;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+@media(min-width:1251px){
+.node-line{grid-template-columns:1.52fr .64fr 1.5fr 1.55fr 1.42fr 1fr 1.16fr 2.1fr .96fr .8fr 12px;gap:10px}
+.node-line .reading {grid-template-columns:auto 1fr;align-items:baseline;column-gap:5px}
+.node-line .reading small:first-child{grid-column:1/-1}
+.reading b{font-size:14px}
+.node-line .reading small:not(:first-child){font-size:11px;letter-spacing:-.03em}
+.meter{height:3px}
+}
+@media(max-width:600px){.fleet-head .totals{width:100%;margin:0}.fleet-head nav{margin-left:auto}}

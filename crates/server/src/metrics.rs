@@ -23,6 +23,8 @@ pub struct MetricPoint {
     pub ts: i64,
     pub cpu_percent: f64,
     pub cpu_max: f64,
+    pub io_read: Option<i64>,
+    pub io_write: Option<i64>,
     pub mem_used_bytes: u64,
     pub mem_total_bytes: u64,
     pub disk_used_bytes: u64,
@@ -119,8 +121,8 @@ pub async fn record_telemetry_sample(
     sqlx::query(
         "INSERT INTO node_metrics_raw(
             node_id, ts, cpu_percent, mem_used, mem_total, disk_used, disk_total,
-            net_rx_bps, net_tx_bps, net_rx_total, net_tx_total, load1
-         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            net_rx_bps, net_tx_bps, net_rx_total, net_tx_total, load1, io_read, io_write
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(node_id)
     .bind(ts)
@@ -134,6 +136,8 @@ pub async fn record_telemetry_sample(
     .bind(data.network_rx_bytes as i64)
     .bind(data.network_tx_bytes as i64)
     .bind(load1)
+    .bind(data.disk_read_bps as i64)
+    .bind(data.disk_write_bps as i64)
     .execute(db)
     .await?;
 
@@ -144,8 +148,8 @@ pub async fn record_telemetry_sample(
             "INSERT INTO node_metrics_rollup(
                 node_id, bucket_sec, bucket_ts, samples, cpu_avg, cpu_max,
                 mem_used_avg, mem_total, disk_used_avg, disk_total,
-                net_rx_bps_avg, net_tx_bps_avg
-             ) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                net_rx_bps_avg, net_tx_bps_avg,io_read,io_write,io_samples
+             ) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
              ON CONFLICT(node_id, bucket_sec, bucket_ts) DO UPDATE SET
                 cpu_avg = (cpu_avg * samples + excluded.cpu_avg) / (samples + 1),
                 cpu_max = MAX(cpu_max, excluded.cpu_max),
@@ -155,6 +159,9 @@ pub async fn record_telemetry_sample(
                 disk_total = excluded.disk_total,
                 net_rx_bps_avg = (net_rx_bps_avg * samples + excluded.net_rx_bps_avg) / (samples + 1),
                 net_tx_bps_avg = (net_tx_bps_avg * samples + excluded.net_tx_bps_avg) / (samples + 1),
+                io_read = (COALESCE(io_read,0)*io_samples + excluded.io_read)/(io_samples+1),
+                io_write = (COALESCE(io_write,0)*io_samples + excluded.io_write)/(io_samples+1),
+                io_samples = io_samples+1,
                 samples = samples + 1",
         )
         .bind(node_id)
@@ -168,6 +175,8 @@ pub async fn record_telemetry_sample(
         .bind(data.disk_total_bytes as i64)
         .bind(data.network_rx_bps as i64)
         .bind(data.network_tx_bps as i64)
+        .bind(data.disk_read_bps as i64)
+        .bind(data.disk_write_bps as i64)
         .execute(db)
         .await?;
     }
@@ -398,6 +407,7 @@ pub async fn get_node_sanwang(
     let range = query.range.as_deref().unwrap_or("24h");
     let now_ts = Utc::now().timestamp();
     let (span_sec, bucket_sec) = match range {
+        "1h" => (3600, 0),
         "6h" => (6 * 3600i64, 0i64),
         "24h" => (24 * 3600, 0),
         "7d" => (7 * 86400, 3600),
@@ -533,8 +543,8 @@ pub async fn get_node_metrics(
     let since = now_ts - span_sec;
 
     let points = if bucket_sec == 0 {
-        let rows = sqlx::query_as::<_, (i64, f64, i64, i64, i64, i64, i64, i64)>(
-            "SELECT ts, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx_bps, net_tx_bps
+        let rows = sqlx::query_as::<_, (i64, f64, i64, i64, i64, i64, i64, i64,Option<i64>,Option<i64>)>(
+            "SELECT ts, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx_bps, net_tx_bps,io_read,io_write
              FROM node_metrics_raw
              WHERE node_id = ? AND ts >= ?
              ORDER BY ts ASC
@@ -548,7 +558,9 @@ pub async fn get_node_metrics(
 
         rows.into_iter()
             .map(
-                |(ts, cpu, mem_u, mem_t, disk_u, disk_t, rx, tx)| MetricPoint {
+                |(ts, cpu, mem_u, mem_t, disk_u, disk_t, rx, tx, io_read, io_write)| MetricPoint {
+                    io_read,
+                    io_write,
                     ts,
                     cpu_percent: cpu,
                     cpu_max: cpu,
@@ -562,8 +574,8 @@ pub async fn get_node_metrics(
             )
             .collect()
     } else {
-        let rows = sqlx::query_as::<_, (i64, f64, f64, i64, i64, i64, i64, i64, i64)>(
-            "SELECT bucket_ts, cpu_avg, cpu_max, mem_used_avg, mem_total, disk_used_avg, disk_total, net_rx_bps_avg, net_tx_bps_avg
+        let rows = sqlx::query_as::<_, (i64, f64, f64, i64, i64, i64, i64, i64, i64,Option<i64>,Option<i64>)>(
+            "SELECT bucket_ts, cpu_avg, cpu_max, mem_used_avg, mem_total, disk_used_avg, disk_total, net_rx_bps_avg, net_tx_bps_avg,io_read,io_write
              FROM node_metrics_rollup
              WHERE node_id = ? AND bucket_sec = ? AND bucket_ts >= ?
              ORDER BY bucket_ts ASC
@@ -578,7 +590,21 @@ pub async fn get_node_metrics(
 
         rows.into_iter()
             .map(
-                |(ts, cpu_avg, cpu_max, mem_u, mem_t, disk_u, disk_t, rx, tx)| MetricPoint {
+                |(
+                    ts,
+                    cpu_avg,
+                    cpu_max,
+                    mem_u,
+                    mem_t,
+                    disk_u,
+                    disk_t,
+                    rx,
+                    tx,
+                    io_read,
+                    io_write,
+                )| MetricPoint {
+                    io_read,
+                    io_write,
                     ts,
                     cpu_percent: cpu_avg,
                     cpu_max,

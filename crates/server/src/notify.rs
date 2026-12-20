@@ -29,6 +29,7 @@ pub struct NotificationMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelRecord {
+    pub failed: bool,
     pub id: i64,
     pub name: String,
     pub kind: String,
@@ -122,12 +123,20 @@ fn validate_channel(input: &UpsertChannel) -> Result<(), &'static str> {
                 return Err("email_config");
             }
         }
+        kind if crate::providers::KINDS.contains(&kind)
+            && crate::providers::valid(&input.config) => {}
         _ => return Err("kind"),
     }
     Ok(())
 }
 
 fn redact_channel_config(kind: &str, mut config: serde_json::Value) -> serde_json::Value {
+    if crate::providers::KINDS.contains(&kind) {
+        return serde_json::json!({"url":"********","token":"********"});
+    }
+    if kind == "webhook" {
+        config["url"] = serde_json::json!("********");
+    }
     let secret_key = match kind {
         "telegram" => Some("bot_token"),
         "email" => Some("password"),
@@ -155,6 +164,9 @@ pub async fn send_via_channel(
         "telegram" => send_telegram(config, msg).await,
         "webhook" => send_webhook(config, msg).await,
         "email" => send_email(config, msg).await,
+        kind if crate::providers::KINDS.contains(&kind) => {
+            crate::providers::send(kind, config, msg).await
+        }
         other => Err(format!("unsupported channel kind: {other}")),
     }
 }
@@ -361,11 +373,39 @@ async fn send_email(config: &serde_json::Value, msg: &NotificationMessage) -> Re
     Ok(())
 }
 
+async fn audited_send(
+    db: &SqlitePool,
+    id: i64,
+    kind: &str,
+    config: &serde_json::Value,
+    msg: &NotificationMessage,
+) -> Result<(), String> {
+    let result = send_via_channel(kind, config, msg).await;
+    let _ = sqlx::query("UPDATE notification_channels SET failed=? WHERE id=?")
+        .bind(result.is_err())
+        .bind(id)
+        .execute(db)
+        .await;
+    if result.is_err() {
+        let _ = record_audit(
+            db,
+            "system",
+            "notification.failed",
+            &id.to_string(),
+            "",
+            kind,
+        )
+        .await;
+    }
+    result.map_err(|_| format!("{kind} delivery failed"))
+}
+
 pub async fn dispatch_to_all_enabled_channels(
     db: &SqlitePool,
     event_id: Option<i64>,
     msg: &NotificationMessage,
 ) -> anyhow::Result<()> {
+    let _ = crate::push::deliver(db, msg).await;
     let channels = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id, kind, config_json FROM notification_channels WHERE enabled = 1 ORDER BY id",
     )
@@ -378,8 +418,8 @@ pub async fn dispatch_to_all_enabled_channels(
 
     for (channel_id, kind, config_json) in channels {
         let config: serde_json::Value =
-            serde_json::from_str(&config_json).unwrap_or(serde_json::Value::Null);
-        match send_via_channel(&kind, &config, msg).await {
+            crate::vault::decode(&config_json).unwrap_or(serde_json::Value::Null);
+        match audited_send(db, channel_id, &kind, &config, msg).await {
             Ok(()) => {
                 sqlx::query(
                     "INSERT INTO notification_deliveries(
@@ -452,14 +492,14 @@ pub async fn retry_failed_deliveries(db: &SqlitePool) -> anyhow::Result<usize> {
         };
 
         let config: serde_json::Value =
-            serde_json::from_str(&config_json).unwrap_or(serde_json::Value::Null);
+            crate::vault::decode(&config_json).unwrap_or(serde_json::Value::Null);
         let msg: NotificationMessage = match serde_json::from_str(&payload_json) {
             Ok(m) => m,
             Err(_) => continue,
         };
 
         let next_attempts = attempts + 1;
-        match send_via_channel(&kind, &config, &msg).await {
+        match audited_send(db, channel_id, &kind, &config, &msg).await {
             Ok(()) => {
                 let _ = sqlx::query(
                     "UPDATE notification_deliveries SET status = 'sent', attempts = ?, last_error = '', next_retry_at = NULL, updated_at = ? WHERE id = ?",
@@ -496,8 +536,8 @@ pub async fn retry_failed_deliveries(db: &SqlitePool) -> anyhow::Result<usize> {
 pub async fn list_channels(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ChannelRecord>>, StatusCode> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String, i64, String, String)>(
-        "SELECT id, name, kind, config_json, enabled, created_at, updated_at
+    let rows = sqlx::query_as::<_, (i64, String, String, String, i64, String, String, bool)>(
+        "SELECT id, name, kind, config_json, enabled, created_at, updated_at,failed
          FROM notification_channels ORDER BY id ASC",
     )
     .fetch_all(&state.db)
@@ -507,9 +547,10 @@ pub async fn list_channels(
     let list = rows
         .into_iter()
         .map(
-            |(id, name, kind, config_json, enabled, created_at, updated_at)| {
-                let parsed = serde_json::from_str(&config_json).unwrap_or(serde_json::Value::Null);
+            |(id, name, kind, config_json, enabled, created_at, updated_at, failed)| {
+                let parsed = crate::vault::decode(&config_json).unwrap_or(serde_json::Value::Null);
                 ChannelRecord {
+                    failed,
                     id,
                     name,
                     config: redact_channel_config(&kind, parsed),
@@ -533,7 +574,7 @@ pub async fn create_channel(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let now = Utc::now().to_rfc3339();
-    let config_json = serde_json::to_string(&input.config).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let config_json = crate::vault::encode(&input.config).map_err(|_| StatusCode::BAD_REQUEST)?;
     let res = sqlx::query(
         "INSERT INTO notification_channels(name, kind, config_json, enabled, created_at, updated_at)
          VALUES(?, ?, ?, ?, ?, ?)",
@@ -560,6 +601,7 @@ pub async fn create_channel(
     Ok((
         StatusCode::CREATED,
         Json(ChannelRecord {
+            failed: false,
             id,
             name: input.name,
             config: redact_channel_config(&input.kind, input.config),
@@ -586,10 +628,10 @@ pub async fn update_channel(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
         if let (Ok(serde_json::Value::Object(old_obj)), Some(new_obj)) = (
-            serde_json::from_str::<serde_json::Value>(&existing_json),
+            crate::vault::decode(&existing_json),
             input.config.as_object_mut(),
         ) {
-            for secret_key in ["bot_token", "password", "secret_value"] {
+            for secret_key in ["bot_token", "password", "secret_value", "url", "token"] {
                 if new_obj.get(secret_key).and_then(|v| v.as_str()) == Some("********") {
                     if let Some(old_val) = old_obj.get(secret_key) {
                         new_obj.insert(secret_key.into(), old_val.clone());
@@ -605,7 +647,7 @@ pub async fn update_channel(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let now = Utc::now().to_rfc3339();
-    let config_json = serde_json::to_string(&input.config).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let config_json = crate::vault::encode(&input.config).map_err(|_| StatusCode::BAD_REQUEST)?;
     sqlx::query(
         "UPDATE notification_channels SET name = ?, kind = ?, config_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
     )
@@ -668,7 +710,8 @@ pub async fn test_channel(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::NOT_FOUND)?;
 
-    let config: serde_json::Value = serde_json::from_str(&row.1).unwrap_or(serde_json::Value::Null);
+    let config: serde_json::Value =
+        crate::vault::decode(&row.1).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let msg = NotificationMessage {
         event_type: "test".into(),
         rule_name: "Nodvanta Test Notification".into(),
@@ -679,7 +722,7 @@ pub async fn test_channel(
         timestamp: Utc::now().to_rfc3339(),
     };
 
-    match send_via_channel(&row.0, &config, &msg).await {
+    match audited_send(&state.db, id, &row.0, &config, &msg).await {
         Ok(()) => Ok(Json(TestChannelResult {
             ok: true,
             error: None,

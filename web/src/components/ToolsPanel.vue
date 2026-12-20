@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PushPanel from "./PushPanel.vue"
+import Themes from "./Themes.vue"
 import { onMounted, ref } from 'vue'
 
 type ApiToken = { id: number; name: string; scope: string; created_at: string; last_used_at: string | null }
@@ -30,7 +32,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'setTheme', theme: string): void
-  (e: 'applyCustomTheme', vars: Record<string, string>): void
 }>()
 
 const tokens = ref<ApiToken[]>([])
@@ -49,7 +50,6 @@ const tasks = ref<Task[]>([])
 const taskForm = ref({ name: '', preset: 'health_self_check', target: '', timeout_sec: 15 })
 
 const yamlText = ref('')
-const customThemeJson = ref('{"--mint":"#7cf5d4"}')
 const msg = ref('')
 const err = ref('')
 
@@ -187,17 +187,6 @@ async function importYaml() {
   }
 }
 
-function applyCustomTheme() {
-  err.value = ''
-  try {
-    const parsed = JSON.parse(customThemeJson.value) as Record<string, string>
-    emit('applyCustomTheme', parsed)
-    msg.value = 'Custom CSS variables applied.'
-  } catch {
-    err.value = 'Invalid JSON for custom theme variables.'
-  }
-}
-
 onMounted(() => {
   void loadAll()
 })
@@ -216,21 +205,8 @@ onMounted(() => {
   <p v-if="err" class="notice">{{ err }}</p>
   <p v-if="msg" class="notice ok">{{ msg }}</p>
 
-  <!-- THEME SYSTEM -->
-  <section class="panel panel-body">
-    <div class="eyebrow">APPEARANCE &amp; PWA</div>
-    <h2>Theme presets &amp; custom CSS variables</h2>
-    <div class="policy-row">
-      <button class="nav-pill" :class="{ active: currentTheme === 'dark' }" @click="emit('setTheme', 'dark')">深色 (默认)</button>
-      <button class="nav-pill" :class="{ active: currentTheme === 'kurumi' }" @click="emit('setTheme', 'kurumi')">狂三 (酒红强调)</button>
-      <button class="nav-pill" :class="{ active: currentTheme === 'light' }" @click="emit('setTheme', 'light')">浅色</button>
-    </div>
-    <div class="sec-form" style="margin-top: 12px">
-      <label>Custom theme variables JSON<input v-model="customThemeJson" /></label>
-      <button class="add" @click="applyCustomTheme">Apply custom theme</button>
-    </div>
-  </section>
-
+  <PushPanel :request="request"/>
+  <Themes :request="request" :current="currentTheme" @select="emit('setTheme',$event)" />
   <!-- ROUTE TRACE -->
   <section class="panel panel-body">
     <div class="eyebrow">NETWORK DIAGNOSTICS</div>

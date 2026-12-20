@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RegionMap from "./RegionMap.vue"
 import { computed, h, onUnmounted, onMounted, ref } from 'vue'
 import type { Lang } from '../i18n'
 import MetricChart from './MetricChart.vue'
@@ -159,7 +160,7 @@ const thresholds = computed<PublicThresholds>(() => ({
   loss_danger_percent: data.value?.thresholds?.loss_danger_percent ?? 10,
 }))
 
-type ResourcePoint = Omit<SparkPoint, 'mem_percent'> & { mem_used_bytes: number; mem_total_bytes: number }
+type ResourcePoint = { io_read:number|null; io_write:number|null } & Omit<SparkPoint, 'mem_percent'> & { mem_used_bytes: number; mem_total_bytes: number }
 const resources = ref<Record<string, ResourcePoint[]>>({})
 const carriers = ['ct', 'cu', 'cm'] as const
 const clock = ref(Date.now())
@@ -213,6 +214,10 @@ const charts = computed(() =>
               ),
             },
           ],
+          io:[
+            {label:'Read',color:'var(--accent)',values:points.map(p=>p.io_read)},
+            {label:'Write',color:'var(--text-secondary)',values:points.map(p=>p.io_write)}
+          ],
           rates: [
             { label: '↑', color: 'var(--accent)', values: points.map((p) => p.net_tx_bps) },
             { label: '↓', color: 'var(--text-secondary)', values: points.map((p) => p.net_rx_bps) },
@@ -225,7 +230,10 @@ const charts = computed(() =>
 )
 const isZh = computed(() => props.lang === 'zh')
 
+const mapVisible=ref(false)
 const themeLabel = computed(() => {
+  if(props.theme==='frost')return isZh.value?'磨砂':'Frost'
+  if(!['dark','light','kurumi'].includes(props.theme))return props.theme
   if (props.theme === 'kurumi') return isZh.value ? '狂三' : 'Kurumi'
   if (props.theme === 'light') return isZh.value ? '浅色' : 'Light'
   return isZh.value ? '深色' : 'Dark'
@@ -272,13 +280,18 @@ const sortedNodes = computed(() => {
   })
 })
 
-async function loadHistory(id: string) {
+const ranges = ref<Record<string,string>>({})
+const generations = new Map<string,number>()
+async function loadHistory(id: string,range=ranges.value[id]??'24h') {
+  ranges.value[id]=range
+  const generation=(generations.get(id)??0)+1
+  generations.set(id,generation)
   const path = '/api/v1/public/nodes/' + encodeURIComponent(id)
   await Promise.allSettled(
     ['metrics', 'sanwang'].map(async (kind) => {
-      const r = await fetch(path + '/' + kind + '?range=24h')
+      const r = await fetch(path + '/' + kind + '?range='+range)
       const body = r.ok ? await r.json() : null
-      if (!expandedIds.value.has(id)) return
+      if (!expandedIds.value.has(id)||generations.get(id)!==generation) return
       if (kind === 'metrics') resources.value[id] = body?.points ?? []
       else sanwangHistory.value[id] = body
     }),
@@ -545,12 +558,15 @@ onUnmounted(() => {
           <div class="fleet-head">
             <h2>{{ isZh ? '节点状态' : 'Nodes' }}</h2>
             <span>{{ isZh ? '节点 → 国内' : 'Node → CN' }} · {{ activeSanwangMode }}</span>
+            <nav><button :aria-pressed="!mapVisible" @click="mapVisible=false">{{isZh?'列表':'List'}}</button>
+            <button :aria-pressed="mapVisible" @click="mapVisible=true">{{isZh?'地图':'Map'}}</button></nav>
             <span class="totals"
               >↑ {{ fmtRate(data.summary.total_tx_bps, true) }}　↓
               {{ fmtRate(data.summary.total_rx_bps, true) }}</span
             >
           </div>
-          <article v-for="n in sortedNodes" :key="n.id" :class="anomalyClass(n)">
+          <RegionMap v-if="mapVisible" :nodes="sortedNodes" :zh="isZh" :warning="thresholds.disk_warn_percent" />
+          <article v-show="!mapVisible" v-for="n in sortedNodes" :key="n.id" :class="anomalyClass(n)">
             <button
               class="node-line"
               :aria-expanded="expandedIds.has(n.id)"
@@ -705,29 +721,32 @@ onUnmounted(() => {
                     >{{ d.mount_point }} · {{ fmtBytes(d.used_bytes) }} / {{ fmtBytes(d.total_bytes) }}</span
                   >
                 </div>
+                <nav class="range-picker"><button v-for="range in ['1h','6h','24h','7d','30d']" :key="range" :aria-pressed="ranges[n.id]===range" @click="loadHistory(n.id,range)">{{range}}</button></nav>
                 <div v-if="charts[n.id]" class="histories">
                   <MetricChart
-                    title="CPU / RAM · 24h"
+                    :title="'CPU · '+ranges[n.id]"
                     :timestamps="charts[n.id].times"
-                    :series="charts[n.id].usage"
+                    :series="[charts[n.id].usage[0]]"
                     :fixed-max="100"
                     :format-value="fmtPctVal"
                   />
+                  <MetricChart :title="'RAM · '+ranges[n.id]" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[1]]" :fixed-max="100" :format-value="fmtPctVal"/>
                   <MetricChart
-                    :title="isZh ? '网络 · 24h' : 'Network · 24h'"
+                    :title="(isZh?'网络':'Network')+' · '+ranges[n.id]"
                     :timestamps="charts[n.id].times"
                     :series="charts[n.id].rates"
                     :format-value="(v) => fmtRate(v, true)"
                   />
+                  <MetricChart :title="'Disk I/O · '+ranges[n.id]" :timestamps="charts[n.id].times" :series="charts[n.id].io" :format-value="v=>fmtRate(v,true)"/>
                   <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
                     <MetricChart
-                      :title="isZh ? '三网延迟 · 24h' : 'Latency · 24h'"
+                      :title="(isZh?'三网延迟':'Latency')+' · '+ranges[n.id]"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.latencySeries"
                       :format-value="fmtMsVal"
                     />
                     <MetricChart
-                      :title="isZh ? '三网丢包 · 24h' : 'Loss · 24h'"
+                      :title="(isZh?'三网丢包':'Loss')+' · '+ranges[n.id]"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.lossSeries"
                       :fixed-max="100"
@@ -784,7 +803,7 @@ onUnmounted(() => {
       </template>
 
       <footer class="footer">
-        <span>Nodvanta v0.8.2</span>
+        <span>Nodvanta v0.9.0</span>
         <span>{{ new Date(data.generated_at).toLocaleTimeString() }}</span>
       </footer>
     </template>
