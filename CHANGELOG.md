@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1 - 2026-12-21
+- Full Chinese & English Localization (`i18n`):
+  - Migrate all user-visible UI strings across all 11 Vue components (`App.vue`, `PublicStatusView.vue`, `AlertsPanel.vue`, `ChecksPanel.vue`, `ToolsPanel.vue`, `MetricChart.vue`, `RegionMap.vue`, `OtpPanel.vue`, `Locations.vue`, `Themes.vue`, `PushPanel.vue`) into the strictly-typed `web/src/i18n.ts` dictionary with reactive language switching (`zh` default / `en`).
+  - Map server HTTP error codes, theme parser errors, status/severity/metric/channel enums, and audit action names into localized display copy so raw English errors are never exposed in Chinese mode.
+  - Format durations, relative timestamps, and expiry countdowns by locale (`3天17时`, `27天后到期` in zh; `3d 17h`, `27d left` in en) while preserving tabular numerals.
+- Automated i18n CI Gate:
+  - Add `web/scripts/check-i18n.mjs` (`npm run check:i18n`) verifying exact `zh`/`en` key parity and scanning all `web/src/**/*.vue` templates (plus static `placeholder`/`title`/`aria-label`/`alt` attributes) for hardcoded UI text outside the proper-noun whitelist; wired into `npm run build` and `.github/workflows/ci.yml`.
+- Version Unification: Align version to `0.9.1` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 0.9.0 - 2026-12-21
 - Add offline region maps, five linked history ranges with disk I/O, compact container rows and validated JSON/ZIP palettes.
 - Add nine notification integrations, encrypted settings, opt-in agent check locations with graded alerts, admin TOTP, Web Push and a standalone Worker.

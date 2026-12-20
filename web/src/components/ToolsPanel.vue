@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import PushPanel from "./PushPanel.vue"
-import Themes from "./Themes.vue"
+import PushPanel from './PushPanel.vue'
+import Themes from './Themes.vue'
 import { onMounted, ref } from 'vue'
+import { formatError, translateStatus, useI18n } from '../i18n'
 
 type ApiToken = { id: number; name: string; scope: string; created_at: string; last_used_at: string | null }
 type RouteTrace = { id: number; target: string; tool: string; available: boolean; output: string; created_at: string }
@@ -34,6 +35,8 @@ const emit = defineEmits<{
   (e: 'setTheme', theme: string): void
 }>()
 
+const { lang, t } = useI18n()
+
 const tokens = ref<ApiToken[]>([])
 const newTokenName = ref('')
 const createdToken = ref('')
@@ -53,6 +56,12 @@ const yamlText = ref('')
 const msg = ref('')
 const err = ref('')
 
+function presetLabel(preset: string) {
+  if (preset === 'health_self_check') return t('presetHealthCheck')
+  if (preset === 'route_trace') return t('presetRouteTrace')
+  return preset
+}
+
 async function loadAll() {
   err.value = ''
   try {
@@ -65,7 +74,7 @@ async function loadAll() {
     traces.value = (await rtr.json()) as RouteTrace[]
     tasks.value = (await tkr.json()) as Task[]
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to load P2 tools'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -81,7 +90,7 @@ async function createToken() {
     newTokenName.value = ''
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to create token'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -90,7 +99,7 @@ async function deleteToken(id: number) {
     await props.request(`/api/v1/api-tokens/${id}`, { method: 'DELETE' })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -104,7 +113,7 @@ async function runTrace() {
     })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Route trace failed'
+    err.value = formatError(lang.value, e)
   } finally {
     traceBusy.value = false
   }
@@ -120,7 +129,7 @@ async function runIpCheck() {
     })
     ipResult.value = (await r.json()) as IpQuality
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'IP quality check failed'
+    err.value = formatError(lang.value, e)
   } finally {
     ipBusy.value = false
   }
@@ -135,10 +144,10 @@ async function createTask() {
     })
     taskForm.value.name = ''
     taskForm.value.target = ''
-    msg.value = 'Whitelisted task created.'
+    msg.value = t('taskCreatedMsg')
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Task creation failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -147,10 +156,10 @@ async function runTask(id: number) {
   try {
     const r = await props.request(`/api/v1/tasks/${id}/run`, { method: 'POST' })
     const res = (await r.json()) as { status: string; output: string }
-    msg.value = `Task #${id} finished: ${res.status}`
+    msg.value = t('taskFinishedMsg', { id, status: translateStatus(lang.value, res.status) })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Task run failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -159,7 +168,7 @@ async function deleteTask(id: number) {
     await props.request(`/api/v1/tasks/${id}`, { method: 'DELETE' })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -167,9 +176,9 @@ async function exportYaml() {
   try {
     const r = await props.request('/api/v1/config/export.yaml')
     yamlText.value = await r.text()
-    msg.value = 'Exported Config-as-Code YAML.'
+    msg.value = t('yamlExportedMsg')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'YAML export failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -181,9 +190,13 @@ async function importYaml() {
       body: yamlText.value,
     })
     const res = (await r.json()) as { nodes: number; checks: number; alert_rules: number }
-    msg.value = `Imported YAML: ${res.nodes} nodes, ${res.checks} checks, ${res.alert_rules} rules.`
+    msg.value = t('yamlImportedMsg', {
+      nodes: res.nodes,
+      checks: res.checks,
+      rules: res.alert_rules,
+    })
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'YAML import failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -195,26 +208,29 @@ onMounted(() => {
 <template>
   <div class="page-head">
     <div>
-      <div class="eyebrow">P2 EXTENSIONS <span>·</span> TOOLS &amp; AUTOMATION</div>
-      <h1>Diagnostics, <em>YAML &amp; themes.</em></h1>
-      <p>Route tracing, IP quality probes, whitelisted preset tasks, Config-as-Code YAML, read-only API tokens, and themes.</p>
+      <div class="eyebrow">{{ t('toolsEyebrow') }}</div>
+      <h1>{{ t('toolsTitle1') }}<em>{{ t('toolsTitle2') }}</em></h1>
+      <p>{{ t('toolsDesc') }}</p>
     </div>
-    <button class="refresh" @click="loadAll">↻ &nbsp; Refresh</button>
+    <button class="refresh" @click="loadAll">↻ {{ t('refresh') }}</button>
   </div>
 
   <p v-if="err" class="notice">{{ err }}</p>
   <p v-if="msg" class="notice ok">{{ msg }}</p>
 
-  <PushPanel :request="request"/>
-  <Themes :request="request" :current="currentTheme" @select="emit('setTheme',$event)" />
+  <PushPanel :request="request" />
+  <Themes :request="request" :current="currentTheme" @select="emit('setTheme', $event)" />
+
   <!-- ROUTE TRACE -->
   <section class="panel panel-body">
-    <div class="eyebrow">NETWORK DIAGNOSTICS</div>
-    <h2>Route trace (mtr / traceroute)</h2>
-    <p class="hint">Executes host mtr/traceroute directly (no shell). If unavailable, reports clearly without fabricating hops.</p>
+    <div class="eyebrow">{{ t('routeTraceEyebrow') }}</div>
+    <h2>{{ t('routeTraceHeading') }}</h2>
+    <p class="hint">{{ t('routeTraceHint') }}</p>
     <div class="sec-form">
-      <label>Target IP or Hostname<input v-model="traceTarget" placeholder="1.1.1.1" /></label>
-      <button class="add" :disabled="traceBusy" @click="runTrace">{{ traceBusy ? 'Tracing…' : 'Run route trace' }}</button>
+      <label>{{ t('routeTargetLabel') }}<input v-model="traceTarget" placeholder="1.1.1.1" /></label>
+      <button class="add" :disabled="traceBusy" @click="runTrace">
+        {{ traceBusy ? t('routeTracing') : t('routeRunBtn') }}
+      </button>
     </div>
     <div v-for="tr in traces.slice(0, 4)" :key="tr.id" class="incident-card">
       <div class="incident-head">
@@ -227,54 +243,69 @@ onMounted(() => {
 
   <!-- IP QUALITY / UNLOCK -->
   <section class="panel panel-body">
-    <div class="eyebrow">IP QUALITY &amp; UNLOCK</div>
-    <h2>Egress IP, ASN &amp; service reachability</h2>
+    <div class="eyebrow">{{ t('ipQualityEyebrow') }}</div>
+    <h2>{{ t('ipQualityHeading') }}</h2>
     <div class="sec-form">
-      <label>Configurable IP info endpoint<input v-model="ipEndpoint" /></label>
-      <button class="add" :disabled="ipBusy" @click="runIpCheck">{{ ipBusy ? 'Checking…' : 'Run IP quality check' }}</button>
+      <label>{{ t('ipEndpointLabel') }}<input v-model="ipEndpoint" /></label>
+      <button class="add" :disabled="ipBusy" @click="runIpCheck">
+        {{ ipBusy ? t('ipChecking') : t('ipRunBtn') }}
+      </button>
     </div>
     <div v-if="ipResult" class="incident-card">
-      <p><strong>IP:</strong> {{ ipResult.ip }} · <strong>ASN:</strong> {{ ipResult.asn }} ({{ ipResult.org }}) · <strong>Geo:</strong> {{ ipResult.country }} / {{ ipResult.city }}</p>
-      <p><small class="hint">Checked at: {{ new Date(ipResult.checked_at).toLocaleString() }}</small></p>
+      <p>
+        <strong>IP:</strong> {{ ipResult.ip }} · <strong>ASN:</strong> {{ ipResult.asn }} ({{ ipResult.org }}) ·
+        <strong>{{ t('ipGeoLabel') }}:</strong> {{ ipResult.country }} / {{ ipResult.city }}
+      </p>
+      <p>
+        <small class="hint">{{ t('ipCheckedAt', { time: new Date(ipResult.checked_at).toLocaleString() }) }}</small>
+      </p>
       <ul>
-        <li v-for="p in ipResult.probes" :key="p.service">{{ p.service }}: <code>{{ p.status }}</code></li>
+        <li v-for="p in ipResult.probes" :key="p.service">
+          {{ p.service }}: <code>{{ translateStatus(lang, p.status) }}</code>
+        </li>
       </ul>
     </div>
   </section>
 
   <!-- WHITELISTED TASKS -->
   <section class="panel panel-body">
-    <div class="eyebrow">WHITELISTED TASKS</div>
-    <h2>Preset tasks &amp; execution audit</h2>
+    <div class="eyebrow">{{ t('tasksEyebrow') }}</div>
+    <h2>{{ t('tasksHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createTask">
       <div class="form-grid">
-        <label>Task name<input v-model="taskForm.name" required placeholder="Daily DB Self Check" /></label>
+        <label>{{ t('taskNameLabel') }}<input v-model="taskForm.name" required :placeholder="t('taskNamePh')" /></label>
         <label>
-          Whitelisted preset
+          {{ t('taskPresetLabel') }}
           <select v-model="taskForm.preset">
-            <option value="health_self_check">health_self_check</option>
-            <option value="route_trace">route_trace</option>
+            <option value="health_self_check">{{ t('presetHealthCheck') }}</option>
+            <option value="route_trace">{{ t('presetRouteTrace') }}</option>
           </select>
         </label>
-        <label v-if="taskForm.preset === 'route_trace'">Target<input v-model="taskForm.target" required placeholder="1.1.1.1" /></label>
-        <label>Timeout (sec)<input v-model.number="taskForm.timeout_sec" type="number" min="1" max="60" /></label>
+        <label v-if="taskForm.preset === 'route_trace'">{{ t('colTarget') }}<input v-model="taskForm.target" required placeholder="1.1.1.1" /></label>
+        <label>{{ t('taskTimeoutLabel') }}<input v-model.number="taskForm.timeout_sec" type="number" min="1" max="60" /></label>
       </div>
-      <button class="add">Create task</button>
+      <button class="add">{{ t('createTaskBtn') }}</button>
     </form>
     <div v-if="tasks.length" class="table-wrap" style="margin-top: 12px">
       <table>
         <thead>
-          <tr><th>NAME</th><th>PRESET</th><th>LAST STATUS</th><th>LAST OUTPUT</th><th>ACTIONS</th></tr>
+          <tr>
+            <th>{{ t('colName') }}</th>
+            <th>{{ t('colPreset') }}</th>
+            <th>{{ t('colLastStatus') }}</th>
+            <th>{{ t('colLastOutput') }}</th>
+            <th>{{ t('colActions') }}</th>
+          </tr>
         </thead>
         <tbody>
           <tr v-for="tk in tasks" :key="tk.id">
             <td>{{ tk.name }}</td>
-            <td><code>{{ tk.preset }}</code></td>
-            <td>{{ tk.last_status }}</td>
+            <td>{{ presetLabel(tk.preset) }}</td>
+            <td>{{ translateStatus(lang, tk.last_status) }}</td>
             <td class="ua-cell">{{ tk.last_output || '—' }}</td>
             <td>
-              <button class="mini" @click="runTask(tk.id)">Run</button>
-              <button class="mini danger" @click="deleteTask(tk.id)">Delete</button>
+              <button class="mini" @click="runTask(tk.id)">{{ t('run') }}</button>
+              <button class="mini danger" @click="deleteTask(tk.id)">{{ t('delete') }}</button>
             </td>
           </tr>
         </tbody>
@@ -284,11 +315,11 @@ onMounted(() => {
 
   <!-- CONFIG AS CODE YAML -->
   <section class="panel panel-body">
-    <div class="eyebrow">CONFIG AS CODE</div>
-    <h2>YAML export / import</h2>
+    <div class="eyebrow">{{ t('yamlEyebrow') }}</div>
+    <h2>{{ t('yamlHeading') }}</h2>
     <div class="policy-row">
-      <button class="add" @click="exportYaml">Load current YAML</button>
-      <button class="add" @click="importYaml">Apply YAML</button>
+      <button class="add" @click="exportYaml">{{ t('yamlLoadBtn') }}</button>
+      <button class="add" @click="importYaml">{{ t('yamlApplyBtn') }}</button>
     </div>
     <div class="sec-form">
       <textarea v-model="yamlText" rows="10" placeholder="version: 1&#10;nodes: []&#10;checks: []&#10;alert_rules: []"></textarea>
@@ -297,25 +328,31 @@ onMounted(() => {
 
   <!-- READ-ONLY API TOKENS -->
   <section class="panel panel-body">
-    <div class="eyebrow">READ-ONLY API TOKENS</div>
-    <h2>Programmatic read access</h2>
+    <div class="eyebrow">{{ t('apiTokensEyebrow') }}</div>
+    <h2>{{ t('apiTokensHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createToken">
-      <label>Token label<input v-model="newTokenName" required placeholder="External dashboard / script" /></label>
-      <button class="add">Generate read-only token</button>
+      <label>{{ t('apiTokenLabel') }}<input v-model="newTokenName" required :placeholder="t('apiTokenPh')" /></label>
+      <button class="add">{{ t('generateTokenBtn') }}</button>
     </form>
-    <pre v-if="createdToken" class="trace-pre" style="margin-top: 12px">Copy once: {{ createdToken }}</pre>
+    <pre v-if="createdToken" class="trace-pre" style="margin-top: 12px">{{ t('copyOncePrefix', { token: createdToken }) }}</pre>
     <div v-if="tokens.length" class="table-wrap" style="margin-top: 12px">
       <table>
         <thead>
-          <tr><th>NAME</th><th>SCOPE</th><th>CREATED</th><th>LAST USED</th><th>ACTION</th></tr>
+          <tr>
+            <th>{{ t('colName') }}</th>
+            <th>{{ t('colScope') }}</th>
+            <th>{{ t('colCreated') }}</th>
+            <th>{{ t('colLastUsed') }}</th>
+            <th>{{ t('colActions') }}</th>
+          </tr>
         </thead>
         <tbody>
           <tr v-for="tk in tokens" :key="tk.id">
             <td>{{ tk.name }}</td>
-            <td><code>{{ tk.scope }}</code></td>
+            <td>{{ tk.scope === 'read' ? t('scopeReadOnly') : tk.scope }}</td>
             <td>{{ new Date(tk.created_at).toLocaleString() }}</td>
-            <td>{{ tk.last_used_at ? new Date(tk.last_used_at).toLocaleString() : 'Never' }}</td>
-            <td><button class="mini danger" @click="deleteToken(tk.id)">Revoke</button></td>
+            <td>{{ tk.last_used_at ? new Date(tk.last_used_at).toLocaleString() : t('never') }}</td>
+            <td><button class="mini danger" @click="deleteToken(tk.id)">{{ t('revoke') }}</button></td>
           </tr>
         </tbody>
       </table>

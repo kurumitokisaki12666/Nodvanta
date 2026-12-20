@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import {
+  formatError,
+  translateChannelKind,
+  translateMetric,
+  translateStatus,
+  useI18n,
+} from '../i18n'
 
 type AlertRule = {
   id: number
@@ -26,7 +33,7 @@ type AlertEvent = {
 }
 
 type Channel = {
- failed:boolean
+  failed: boolean
   id: number
   name: string
   kind: string
@@ -40,6 +47,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
+const { lang, t } = useI18n()
 
 const events = ref<AlertEvent[]>([])
 const rules = ref<AlertRule[]>([])
@@ -57,9 +65,20 @@ const ruleForm = ref({
   enabled: true,
 })
 
-const providers={wecom:'企业微信',dingtalk:'钉钉',feishu:'飞书',discord:'Discord',slack:'Slack',bark:'Bark',serverchan:'Server酱',gotify:'Gotify',ntfy:'ntfy'}
+const providerKeys = [
+  'wecom',
+  'dingtalk',
+  'feishu',
+  'discord',
+  'slack',
+  'bark',
+  'serverchan',
+  'gotify',
+  'ntfy',
+] as const
+
 const channelForm = ref({
-  token:'',
+  token: '',
   name: '',
   kind: 'webhook',
   url: '',
@@ -94,7 +113,7 @@ async function loadAll() {
     rules.value = (await rr.json()) as AlertRule[]
     channels.value = (await cr.json()) as Channel[]
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to load alerts'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -115,22 +134,22 @@ async function createRule() {
       }),
     })
     ruleForm.value.name = ''
-    msg.value = 'Alert rule created.'
+    msg.value = t('ruleCreatedMsg')
     await loadAll()
     emit('changed')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to create rule'
+    err.value = formatError(lang.value, e)
   }
 }
 
 async function deleteRule(id: number) {
-  if (!window.confirm('Delete this alert rule?')) return
+  if (!window.confirm(t('confirmDeleteRule'))) return
   try {
     await props.request(`/api/v1/alerts/rules/${id}`, { method: 'DELETE' })
     await loadAll()
     emit('changed')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -140,7 +159,7 @@ async function ackEvent(id: number) {
     await loadAll()
     emit('changed')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Acknowledge failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -150,10 +169,10 @@ async function silenceEvent(id: number) {
       method: 'POST',
       body: JSON.stringify({ hours: 24 }),
     })
-    msg.value = 'Alert silenced for 24 hours.'
+    msg.value = t('alertSilencedMsg')
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Silence failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -161,9 +180,12 @@ async function createChannel() {
   err.value = ''
   msg.value = ''
   let config: Record<string, unknown> = {}
-  if(channelForm.value.kind in providers){
-     config={url:channelForm.value.url,token:channelForm.value.token}
-  }else if (channelForm.value.kind === 'webhook') {
+  if ((providerKeys as readonly string[]).includes(channelForm.value.kind)) {
+    config = {
+      url: channelForm.value.url,
+      ...(channelForm.value.token ? { token: channelForm.value.token } : {}),
+    }
+  } else if (channelForm.value.kind === 'webhook') {
     config = {
       url: channelForm.value.url,
       secret_header: channelForm.value.secret_header,
@@ -195,15 +217,14 @@ async function createChannel() {
       }),
     })
     channelForm.value.name = ''
-    channelForm.value.url=''
-    channelForm.value.token=''
     channelForm.value.bot_token = ''
     channelForm.value.password = ''
     channelForm.value.secret_value = ''
-    msg.value = 'Notification channel added.'
+    channelForm.value.token = ''
+    msg.value = t('channelAddedMsg')
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to create channel'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -213,22 +234,20 @@ async function testChannel(id: number) {
   try {
     const r = await props.request(`/api/v1/notification-channels/${id}/test`, { method: 'POST' })
     const res = (await r.json()) as { ok: boolean; error?: string }
-    const channel=channels.value.find(c=>c.id===id)
-    if(channel)channel.failed=!res.ok
-    if (res.ok) msg.value = 'Test notification sent successfully.'
-    else err.value = `Test failed: ${res.error || 'unknown error'}`
+    if (res.ok) msg.value = t('testSuccessMsg')
+    else err.value = t('testFailedMsg', { reason: res.error || t('unknown') })
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Test request failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
 async function deleteChannel(id: number) {
-  if (!window.confirm('Delete this notification channel?')) return
+  if (!window.confirm(t('confirmDeleteChannel'))) return
   try {
     await props.request(`/api/v1/notification-channels/${id}`, { method: 'DELETE' })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -240,11 +259,11 @@ onMounted(() => {
 <template>
   <div class="page-head">
     <div>
-      <div class="eyebrow">ALERTING <span>·</span> NOTIFICATIONS</div>
-      <h1>Alerts &amp; <em>channels.</em></h1>
-      <p>Configure threshold/offline/expiry rules, manage active incidents, and test Telegram, Email, or Webhook notifications.</p>
+      <div class="eyebrow">{{ t('alertsEyebrow') }}</div>
+      <h1>{{ t('alertsTitle1') }}<em>{{ t('alertsTitle2') }}</em></h1>
+      <p>{{ t('alertsDesc') }}</p>
     </div>
-    <button class="refresh" @click="loadAll">↻ &nbsp; Refresh</button>
+    <button class="refresh" @click="loadAll">↻ {{ t('refresh') }}</button>
   </div>
 
   <p v-if="err" class="notice">{{ err }}</p>
@@ -254,29 +273,29 @@ onMounted(() => {
   <section class="panel">
     <div class="panel-head">
       <div>
-        <div class="eyebrow">INCIDENT FEED</div>
-        <h2>Alert events <span>{{ events.length }}</span></h2>
+        <div class="eyebrow">{{ t('incidentFeedEyebrow') }}</div>
+        <h2>{{ t('alertEventsHeading') }} <span>{{ events.length }}</span></h2>
       </div>
     </div>
-    <div v-if="!events.length" class="empty"><strong>No alert events recorded.</strong></div>
+    <div v-if="!events.length" class="empty"><strong>{{ t('noAlertEvents') }}</strong></div>
     <div v-else class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>STATUS</th>
-            <th>RULE</th>
-            <th>TARGET</th>
-            <th>MESSAGE</th>
-            <th>TRIGGERED</th>
-            <th>RESOLVED</th>
-            <th>ACTIONS</th>
+            <th>{{ t('colStatus') }}</th>
+            <th>{{ t('colRule') }}</th>
+            <th>{{ t('colTarget') }}</th>
+            <th>{{ t('colMessage') }}</th>
+            <th>{{ t('colTriggered') }}</th>
+            <th>{{ t('colResolved') }}</th>
+            <th>{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="ev in events" :key="ev.id">
             <td>
               <span class="status" :class="ev.status === 'resolved' ? 'is-online' : 'is-offline'">
-                <i></i>{{ ev.status }}
+                <i></i>{{ translateStatus(lang, ev.status) }}
               </span>
             </td>
             <td>{{ ev.rule_name }}</td>
@@ -285,8 +304,8 @@ onMounted(() => {
             <td>{{ formatTime(ev.triggered_at) }}</td>
             <td>{{ formatTime(ev.resolved_at) }}</td>
             <td>
-              <button v-if="ev.status === 'firing'" class="mini" @click="ackEvent(ev.id)">Ack</button>
-              <button v-if="ev.status !== 'resolved'" class="mini" @click="silenceEvent(ev.id)">Silence 24h</button>
+              <button v-if="ev.status === 'firing'" class="mini" @click="ackEvent(ev.id)">{{ t('ack') }}</button>
+              <button v-if="ev.status !== 'resolved'" class="mini" @click="silenceEvent(ev.id)">{{ t('silence24h') }}</button>
             </td>
           </tr>
         </tbody>
@@ -296,66 +315,66 @@ onMounted(() => {
 
   <!-- ALERT RULES -->
   <section class="panel panel-body">
-    <div class="eyebrow">ALERT RULES</div>
-    <h2>Add rule</h2>
+    <div class="eyebrow">{{ t('alertRulesEyebrow') }}</div>
+    <h2>{{ t('addRuleHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createRule">
       <div class="form-grid">
-        <label>Rule name<input v-model="ruleForm.name" required placeholder="Node Offline / High CPU" /></label>
+        <label>{{ t('ruleNameLabel') }}<input v-model="ruleForm.name" required :placeholder="t('ruleNamePh')" /></label>
         <label>
-          Metric
+          {{ t('ruleMetricLabel') }}
           <select v-model="ruleForm.metric">
-            <option value="offline">Node Offline</option>
-            <option value="cpu_high">CPU Usage (%)</option>
-            <option value="memory_high">Memory Usage (%)</option>
-            <option value="disk_high">Disk Usage (%)</option>
-            <option value="traffic_quota">Monthly Traffic Quota (%)</option>
-            <option value="expiry_soon">Expiry Remaining (days)</option>
-            <option value="sanwang_any_loss">三网任意丢包率 (%)</option>
-            <option value="sanwang_any_latency">三网任意平均延迟 (ms)</option>
-            <option value="sanwang_ct_loss">电信丢包率 (%)</option>
-            <option value="sanwang_ct_latency">电信平均延迟 (ms)</option>
-            <option value="sanwang_cu_loss">联通丢包率 (%)</option>
-            <option value="sanwang_cu_latency">联通平均延迟 (ms)</option>
-            <option value="sanwang_cm_loss">移动丢包率 (%)</option>
-            <option value="sanwang_cm_latency">移动平均延迟 (ms)</option>
+            <option value="offline">{{ t('metricOffline') }}</option>
+            <option value="cpu_high">{{ t('metricCpuHigh') }}</option>
+            <option value="memory_high">{{ t('metricMemHigh') }}</option>
+            <option value="disk_high">{{ t('metricDiskHigh') }}</option>
+            <option value="traffic_quota">{{ t('metricTrafficQuota') }}</option>
+            <option value="expiry_soon">{{ t('metricExpirySoon') }}</option>
+            <option value="sanwang_any_loss">{{ t('metricSanwangAnyLoss') }}</option>
+            <option value="sanwang_any_latency">{{ t('metricSanwangAnyLatency') }}</option>
+            <option value="sanwang_ct_loss">{{ t('metricSanwangCtLoss') }}</option>
+            <option value="sanwang_ct_latency">{{ t('metricSanwangCtLatency') }}</option>
+            <option value="sanwang_cu_loss">{{ t('metricSanwangCuLoss') }}</option>
+            <option value="sanwang_cu_latency">{{ t('metricSanwangCuLatency') }}</option>
+            <option value="sanwang_cm_loss">{{ t('metricSanwangCmLoss') }}</option>
+            <option value="sanwang_cm_latency">{{ t('metricSanwangCmLatency') }}</option>
           </select>
         </label>
         <label>
-          Target node (blank = all)
+          {{ t('ruleTargetNodeLabel') }}
           <select v-model="ruleForm.node_id">
-            <option value="">All nodes</option>
+            <option value="">{{ t('allNodes') }}</option>
             <option v-for="nid in nodeIds" :key="nid" :value="nid">{{ nid }}</option>
           </select>
         </label>
-        <label v-if="ruleForm.metric !== 'offline'">Threshold<input v-model.number="ruleForm.threshold" type="number" step="0.1" min="-1" /></label>
-        <label>Sustained duration (sec)<input v-model.number="ruleForm.duration_sec" type="number" min="0" /></label>
-        <label>Cooldown (sec)<input v-model.number="ruleForm.cooldown_sec" type="number" min="0" /></label>
+        <label v-if="ruleForm.metric !== 'offline'">{{ t('ruleThresholdLabel') }}<input v-model.number="ruleForm.threshold" type="number" step="0.1" min="-1" /></label>
+        <label>{{ t('ruleDurationLabel') }}<input v-model.number="ruleForm.duration_sec" type="number" min="0" /></label>
+        <label>{{ t('ruleCooldownLabel') }}<input v-model.number="ruleForm.cooldown_sec" type="number" min="0" /></label>
       </div>
-      <button class="add">Create rule</button>
+      <button class="add">{{ t('createRuleBtn') }}</button>
     </form>
 
     <div v-if="rules.length" class="table-wrap" style="margin-top: 16px">
       <table>
         <thead>
           <tr>
-            <th>NAME</th>
-            <th>METRIC</th>
-            <th>SCOPE</th>
-            <th>THRESHOLD</th>
-            <th>DURATION</th>
-            <th>COOLDOWN</th>
-            <th>ACTION</th>
+            <th>{{ t('colName') }}</th>
+            <th>{{ t('colMetric') }}</th>
+            <th>{{ t('colScope') }}</th>
+            <th>{{ t('colThreshold') }}</th>
+            <th>{{ t('colDuration') }}</th>
+            <th>{{ t('colCooldown') }}</th>
+            <th>{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="r in rules" :key="r.id">
             <td>{{ r.name }}</td>
-            <td><code>{{ r.metric }}</code></td>
-            <td>{{ r.node_id || 'All' }}</td>
+            <td>{{ translateMetric(lang, r.metric) }}</td>
+            <td>{{ r.node_id || t('allNodes') }}</td>
             <td>{{ r.metric === 'offline' ? '—' : r.threshold }}</td>
-            <td>{{ r.duration_sec }}s</td>
-            <td>{{ r.cooldown_sec }}s</td>
-            <td><button class="mini danger" @click="deleteRule(r.id)">Delete</button></td>
+            <td>{{ t('secondsUnit', { n: r.duration_sec }) }}</td>
+            <td>{{ t('secondsUnit', { n: r.cooldown_sec }) }}</td>
+            <td><button class="mini danger" @click="deleteRule(r.id)">{{ t('delete') }}</button></td>
           </tr>
         </tbody>
       </table>
@@ -364,63 +383,63 @@ onMounted(() => {
 
   <!-- NOTIFICATION CHANNELS -->
   <section class="panel panel-body">
-    <div class="eyebrow">NOTIFICATION CHANNELS</div>
-    <h2>Add channel</h2>
+    <div class="eyebrow">{{ t('channelsEyebrow') }}</div>
+    <h2>{{ t('addChannelHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createChannel">
       <div class="form-grid">
-        <label>Channel name<input v-model="channelForm.name" required placeholder="Ops Telegram / Webhook" /></label>
+        <label>{{ t('channelNameLabel') }}<input v-model="channelForm.name" required :placeholder="t('channelNamePh')" /></label>
         <label>
-          Channel type
-          <select v-model="channelForm.kind" @change="channelForm.token='';channelForm.url=''">
-            <option value="webhook">Webhook (HTTP POST)</option>
-            <option value="telegram">Telegram Bot</option>
-            <option v-for="(label,key) in providers" :key="key" :value="key">{{label}}</option>
-            <option value="email">Email (SMTP)</option>
+          {{ t('channelTypeLabel') }}
+          <select v-model="channelForm.kind" @change="channelForm.token = ''; channelForm.url = ''">
+            <option value="webhook">{{ t('channelKindWebhook') }}</option>
+            <option value="telegram">{{ t('channelKindTelegram') }}</option>
+            <option v-for="key in providerKeys" :key="key" :value="key">{{ translateChannelKind(lang, key) }}</option>
+            <option value="email">{{ t('channelKindEmail') }}</option>
           </select>
         </label>
-        <template v-if="channelForm.kind in providers">
-          <label>HTTPS endpoint<input type="password" v-model="channelForm.url" required autocomplete="off"/></label>
-          <label v-if="['gotify','ntfy'].includes(channelForm.kind)">Token<input type="password" v-model="channelForm.token" autocomplete="off"/></label>
+        <template v-if="(providerKeys as readonly string[]).includes(channelForm.kind)">
+          <label>{{ t('channelHttpsEndpoint') }}<input type="password" v-model="channelForm.url" required autocomplete="off" /></label>
+          <label v-if="['gotify', 'ntfy'].includes(channelForm.kind)">{{ t('channelToken') }}<input type="password" v-model="channelForm.token" autocomplete="off" /></label>
         </template>
         <template v-else-if="channelForm.kind === 'webhook'">
-          <label>Webhook URL<input v-model="channelForm.url" type="url" required placeholder="https://hooks.example.org/nodvanta" /></label>
-          <label>Secret header (optional)<input v-model="channelForm.secret_header" placeholder="X-Nodvanta-Secret" /></label>
-          <label>Secret value (optional)<input v-model="channelForm.secret_value" type="password" /></label>
+          <label>{{ t('channelWebhookUrl') }}<input v-model="channelForm.url" type="url" required :placeholder="t('channelWebhookUrlPh')" /></label>
+          <label>{{ t('channelSecretHeader') }}<input v-model="channelForm.secret_header" :placeholder="t('channelSecretHeaderPh')" /></label>
+          <label>{{ t('channelSecretValue') }}<input v-model="channelForm.secret_value" type="password" /></label>
         </template>
         <template v-else-if="channelForm.kind === 'telegram'">
-          <label>Bot Token<input v-model="channelForm.bot_token" type="password" required /></label>
-          <label>Chat ID<input v-model="channelForm.chat_id" required placeholder="-1001234567890" /></label>
+          <label>{{ t('channelBotToken') }}<input v-model="channelForm.bot_token" type="password" required /></label>
+          <label>{{ t('channelChatId') }}<input v-model="channelForm.chat_id" required :placeholder="t('channelChatIdPh')" /></label>
         </template>
         <template v-else>
-          <label>SMTP Host<input v-model="channelForm.smtp_host" required placeholder="smtp.example.org" /></label>
-          <label>SMTP Port<input v-model.number="channelForm.smtp_port" type="number" required /></label>
-          <label>Username<input v-model="channelForm.username" /></label>
-          <label>Password<input v-model="channelForm.password" type="password" /></label>
-          <label>From<input v-model="channelForm.from" required placeholder="alerts@example.org" /></label>
-          <label>To<input v-model="channelForm.to" required placeholder="admin@example.org" /></label>
+          <label>{{ t('channelSmtpHost') }}<input v-model="channelForm.smtp_host" required :placeholder="t('channelSmtpHostPh')" /></label>
+          <label>{{ t('channelSmtpPort') }}<input v-model.number="channelForm.smtp_port" type="number" required /></label>
+          <label>{{ t('username') }}<input v-model="channelForm.username" /></label>
+          <label>{{ t('password') }}<input v-model="channelForm.password" type="password" /></label>
+          <label>{{ t('channelFrom') }}<input v-model="channelForm.from" required :placeholder="t('channelFromPh')" /></label>
+          <label>{{ t('channelTo') }}<input v-model="channelForm.to" required :placeholder="t('channelToPh')" /></label>
         </template>
       </div>
-      <button class="add">Add channel</button>
+      <button class="add">{{ t('addChannelBtn') }}</button>
     </form>
 
     <div v-if="channels.length" class="table-wrap" style="margin-top: 16px">
       <table>
         <thead>
           <tr>
-            <th>NAME</th>
-            <th>TYPE</th>
-            <th>STATUS</th>
-            <th>ACTIONS</th>
+            <th>{{ t('colName') }}</th>
+            <th>{{ t('colType') }}</th>
+            <th>{{ t('colStatus') }}</th>
+            <th>{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="c in channels" :key="c.id">
             <td>{{ c.name }}</td>
-            <td><code>{{ c.kind }}</code></td>
-            <td :class="{red:c.failed}">{{ c.failed ? '发送失败' : c.enabled ? 'Enabled' : 'Disabled' }}</td>
+            <td>{{ translateChannelKind(lang, c.kind) }}</td>
+            <td :class="{ red: c.failed }">{{ c.failed ? t('channelSendFailed') : c.enabled ? t('enabled') : t('disabled') }}</td>
             <td>
-              <button class="mini" @click="testChannel(c.id)">Test send</button>
-              <button class="mini danger" @click="deleteChannel(c.id)">Delete</button>
+              <button class="mini" @click="testChannel(c.id)">{{ t('testSend') }}</button>
+              <button class="mini danger" @click="deleteChannel(c.id)">{{ t('delete') }}</button>
             </td>
           </tr>
         </tbody>

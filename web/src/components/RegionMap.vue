@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { translateStatus, useI18n } from '../i18n'
+
+const { lang, t } = useI18n()
 type NodeSummary = {
   id: string
   name: string
@@ -88,12 +91,19 @@ function cycle(nodes: NodeSummary[]) {
     <div class="places">
       <button v-for="n in nodes" :key="n.id" :aria-pressed="selected === n.id" @click="selected = n.id">
         <i :class="level(n)"></i>{{ n.name }} · {{ n.region || '—' }}
-        <small v-if="!pins.some((p) => p.nodes.includes(n))">{{ zh ? '未定位' : 'Unmapped' }}</small>
+        <small v-if="!pins.some((p) => p.nodes.includes(n))">{{ t('mapUnmapped') }}</small>
       </button>
     </div>
     <p v-if="current">
-      {{ current.name }} · {{ current.status }} · CPU {{ current.cpu_percent?.toFixed(1) ?? '—' }}% · RAM
-      {{ current.mem_percent?.toFixed(1) ?? '—' }}% · Disk {{ current.disk_percent?.toFixed(1) ?? '—' }}%
+      {{
+        t('mapSelectedSummary', {
+          name: current.name,
+          status: translateStatus(lang, current.status),
+          cpu: current.cpu_percent?.toFixed(1) ?? '—',
+          ram: current.mem_percent?.toFixed(1) ?? '—',
+          disk: current.disk_percent?.toFixed(1) ?? '—',
+        })
+      }}
     </p>
   </section>
 </template>

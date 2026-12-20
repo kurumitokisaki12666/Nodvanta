@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import RegionMap from "./RegionMap.vue"
+import RegionMap from './RegionMap.vue'
 import { computed, h, onUnmounted, onMounted, ref } from 'vue'
-import type { Lang } from '../i18n'
+import {
+  formatDuration,
+  formatError,
+  formatExpiry,
+  translate,
+  translateStatus,
+  translateThemeName,
+  type Lang,
+  type MessageKey,
+} from '../i18n'
 import MetricChart from './MetricChart.vue'
 
 type PublicTraffic = {
@@ -145,6 +154,9 @@ const emit = defineEmits<{
   (e: 'toggleTheme'): void
 }>()
 
+const t = (key: MessageKey, params?: Record<string, string | number>) =>
+  translate(props.lang, key, params)
+
 const data = ref<PublicStatus | null>(null)
 const error = ref('')
 const loading = ref(true)
@@ -168,9 +180,9 @@ const received = ref(Date.now())
 const elapsed = computed(() => Math.max(0, Math.floor((clock.value - received.value) / 1000)))
 const percent = (value: number | null) => (value == null ? '—' : value.toFixed(1).replace(/\.0$/, '') + '%')
 const pairs = (n: PublicNode) => [
-  { name: 'CPU', value: n.cpu_percent, level: barLevel(n.cpu_percent), detail: '' },
+  { name: t('colCpu'), value: n.cpu_percent, level: barLevel(n.cpu_percent), detail: '' },
   {
-    name: isZh.value ? '内存' : 'RAM',
+    name: t('statusRam'),
     value: n.mem_percent,
     level: barLevel(n.mem_percent),
     detail: n.mem_total_bytes
@@ -178,7 +190,7 @@ const pairs = (n: PublicNode) => [
       : '—',
   },
   {
-    name: isZh.value ? '磁盘' : 'Disk',
+    name: t('statusDisk'),
     value: n.disk_percent,
     level: barLevel(
       n.disk_percent,
@@ -205,18 +217,22 @@ const charts = computed(() =>
         {
           times: points.map((p) => p.ts),
           usage: [
-            { label: 'CPU', color: 'var(--accent)', values: points.map((p) => p.cpu_percent) },
+            { label: t('colCpu'), color: 'var(--accent)', values: points.map((p) => p.cpu_percent) },
             {
-              label: isZh.value ? '内存' : 'RAM',
+              label: t('statusRam'),
               color: 'var(--text-secondary)',
               values: points.map((p) =>
                 p.mem_total_bytes ? (p.mem_used_bytes * 100) / p.mem_total_bytes : null,
               ),
             },
           ],
-          io:[
-            {label:'Read',color:'var(--accent)',values:points.map(p=>p.io_read)},
-            {label:'Write',color:'var(--text-secondary)',values:points.map(p=>p.io_write)}
+          io: [
+            { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: points.map((p) => p.io_read) },
+            {
+              label: t('chartDiskWriteSeries'),
+              color: 'var(--text-secondary)',
+              values: points.map((p) => p.io_write),
+            },
           ],
           rates: [
             { label: '↑', color: 'var(--accent)', values: points.map((p) => p.net_tx_bps) },
@@ -230,14 +246,8 @@ const charts = computed(() =>
 )
 const isZh = computed(() => props.lang === 'zh')
 
-const mapVisible=ref(false)
-const themeLabel = computed(() => {
-  if(props.theme==='frost')return isZh.value?'磨砂':'Frost'
-  if(!['dark','light','kurumi'].includes(props.theme))return props.theme
-  if (props.theme === 'kurumi') return isZh.value ? '狂三' : 'Kurumi'
-  if (props.theme === 'light') return isZh.value ? '浅色' : 'Light'
-  return isZh.value ? '深色' : 'Dark'
-})
+const mapVisible = ref(false)
+const themeLabel = computed(() => translateThemeName(props.lang, props.theme))
 
 function anomalyRank(n: PublicNode): number {
   const th = thresholds.value
@@ -351,26 +361,14 @@ function buildSanwangChart(series: SanwangSeries | undefined) {
   return {
     timestamps,
     latencySeries: [
-      { label: isZh.value ? '电信 (ms)' : 'CT (ms)', color: '#22c55e', values: pickVal(series.ct, 'avg_ms') },
-      { label: isZh.value ? '联通 (ms)' : 'CU (ms)', color: '#60a5fa', values: pickVal(series.cu, 'avg_ms') },
-      { label: isZh.value ? '移动 (ms)' : 'CM (ms)', color: '#f59e0b', values: pickVal(series.cm, 'avg_ms') },
+      { label: t('carrierCtMs'), color: '#22c55e', values: pickVal(series.ct, 'avg_ms') },
+      { label: t('carrierCuMs'), color: '#60a5fa', values: pickVal(series.cu, 'avg_ms') },
+      { label: t('carrierCmMs'), color: '#f59e0b', values: pickVal(series.cm, 'avg_ms') },
     ],
     lossSeries: [
-      {
-        label: isZh.value ? '电信丢包 (%)' : 'CT Loss (%)',
-        color: '#22c55e',
-        values: pickVal(series.ct, 'loss_percent'),
-      },
-      {
-        label: isZh.value ? '联通丢包 (%)' : 'CU Loss (%)',
-        color: '#60a5fa',
-        values: pickVal(series.cu, 'loss_percent'),
-      },
-      {
-        label: isZh.value ? '移动丢包 (%)' : 'CM Loss (%)',
-        color: '#f59e0b',
-        values: pickVal(series.cm, 'loss_percent'),
-      },
+      { label: t('carrierCtLoss'), color: '#22c55e', values: pickVal(series.ct, 'loss_percent') },
+      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickVal(series.cu, 'loss_percent') },
+      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickVal(series.cm, 'loss_percent') },
     ],
   }
 }
@@ -392,25 +390,11 @@ function fmtRate(bps: number | null | undefined, compact = false): string {
 }
 
 function fmtUptime(sec: number | null | undefined, compact = false): string {
-  if (sec == null) return '—'
-  const d = Math.floor(sec / 86400)
-  const h = Math.floor((sec % 86400) / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  if (isZh.value) {
-    if (d > 0) return compact ? `${d}天` : `${d}天 ${h}时`
-    if (h > 0) return `${h}时 ${m}分`
-    return `${m}分`
-  }
-  if (d > 0) return compact ? `${d}d` : `${d}d ${h}h`
-  if (h > 0) return `${h}h ${m}m`
-  return `${m}m`
+  return formatDuration(props.lang, sec, compact)
 }
 
 function fmtExpiry(days: number | null, compact = false): string {
-  if (days == null) return '—'
-  if (days < 0) return isZh.value ? '已到期' : 'Expired'
-  if (isZh.value) return compact ? `剩${days}天` : `${days} 天`
-  return `${days}d`
+  return formatExpiry(props.lang, days, compact)
 }
 
 function statusDotClass(status: string): string {
@@ -420,17 +404,13 @@ function statusDotClass(status: string): string {
 }
 
 function statusText(status: string): string {
-  if (isZh.value) {
-    if (status === 'online') return '在线'
-    if (status === 'suspected') return '疑似离线'
-    if (status === 'offline') return '离线'
-    if (status === 'pending') return '待上报'
-    if (status === 'up') return '正常'
-    if (status === 'down') return '异常'
-    if (status === 'resolved') return '已恢复'
-    return status
-  }
-  return status.charAt(0).toUpperCase() + status.slice(1)
+  return translateStatus(props.lang, status)
+}
+
+function carrierName(key: 'ct' | 'cu' | 'cm'): string {
+  if (key === 'ct') return t('carrierCt')
+  if (key === 'cu') return t('carrierCu')
+  return t('carrierCm')
 }
 
 function barLevel(pct: number | null | undefined, isCpu = false, warnAt = 80, dangerAt = 90): string {
@@ -463,9 +443,7 @@ async function load() {
     const r = await fetch('/api/v1/public/status')
     if (r.status === 404) {
       data.value = null
-      error.value = isZh.value
-        ? '管理员未开启公开状态页。'
-        : 'Public status page is disabled by the administrator.'
+      error.value = t('statusDisabled')
       return
     }
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -484,8 +462,7 @@ async function load() {
       else expandedIds.value.delete(id)
     }
   } catch (e) {
-    error.value =
-      e instanceof Error ? e.message : isZh.value ? '状态数据加载失败' : 'Unable to load status page'
+    error.value = formatError(props.lang, e, 'statusLoadFailed')
   } finally {
     loading.value = false
   }
@@ -507,39 +484,36 @@ onUnmounted(() => {
 <template>
   <main class="status-shell">
     <header class="status-topbar">
-      <h1>Nodvanta</h1>
+      <h1>{{ t('brandName') }}</h1>
       <div v-if="data" class="overview">
         <span
-          >{{ isZh ? '在线' : 'Online' }}
+          >{{ t('statusOnline') }}
           <b>{{ data.summary.online_nodes }}/{{ data.summary.total_nodes }}</b></span
         >
         <span
-          >{{ isZh ? '平均 CPU' : 'Avg CPU' }} <b>{{ percent(data.summary.avg_cpu_percent) }}</b></span
+          >{{ t('avgCpu') }} <b>{{ percent(data.summary.avg_cpu_percent) }}</b></span
         >
         <span
-          >{{ isZh ? '平均内存' : 'Avg RAM' }} <b>{{ percent(data.summary.avg_mem_percent) }}</b></span
+          >{{ t('avgRam') }} <b>{{ percent(data.summary.avg_mem_percent) }}</b></span
         >
         <span
-          >{{ isZh ? '本月流量' : 'Monthly' }}
+          >{{ t('statusMonthly') }}
           <b>{{ fmtBytes(data.summary.total_monthly_traffic_bytes, true) }}</b></span
         >
       </div>
       <nav>
-        <button
-          @click="emit('toggleTheme')"
-          :aria-label="(isZh ? '切换主题，当前' : 'Change theme, ') + themeLabel"
-        >
+        <button @click="emit('toggleTheme')" :aria-label="t('themeChangeAria', { name: themeLabel })">
           <i></i>{{ themeLabel }}
         </button>
-        <button @click="emit('toggleLang')">{{ isZh ? 'EN' : '中文' }}</button>
+        <button @click="emit('toggleLang')">{{ t('langSwitch') }}</button>
       </nav>
     </header>
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
-    <div v-if="loading && !data" class="empty">{{ isZh ? '加载中…' : 'Loading…' }}</div>
+    <div v-if="loading && !data" class="empty">{{ t('loading') }}</div>
     <template v-if="data">
       <!-- Incidents (shown only when non-empty) -->
       <section v-if="data.incidents.length" class="panel panel-body">
-        <div class="eyebrow">{{ isZh ? '维护与故障公告' : 'ANNOUNCEMENTS' }}</div>
+        <div class="eyebrow">{{ t('statusAnnouncements') }}</div>
         <div v-for="inc in data.incidents" :key="inc.id" class="incident-card">
           <div class="incident-head">
             <strong>{{ inc.title }}</strong>
@@ -550,16 +524,18 @@ onUnmounted(() => {
       </section>
 
       <div v-if="!sortedNodes.length" class="panel empty">
-        <strong>{{ isZh ? '暂未公开任何节点' : 'No public nodes configured' }}</strong>
+        <strong>{{ t('statusNoPublicNodes') }}</strong>
       </div>
 
       <template v-else>
         <section class="fleet">
           <div class="fleet-head">
-            <h2>{{ isZh ? '节点状态' : 'Nodes' }}</h2>
-            <span>{{ isZh ? '节点 → 国内' : 'Node → CN' }} · {{ activeSanwangMode }}</span>
-            <nav><button :aria-pressed="!mapVisible" @click="mapVisible=false">{{isZh?'列表':'List'}}</button>
-            <button :aria-pressed="mapVisible" @click="mapVisible=true">{{isZh?'地图':'Map'}}</button></nav>
+            <h2>{{ t('statusNodesHeading') }}</h2>
+            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }}</span>
+            <nav>
+              <button :aria-pressed="!mapVisible" @click="mapVisible = false">{{ t('statusListBtn') }}</button>
+              <button :aria-pressed="mapVisible" @click="mapVisible = true">{{ t('statusMapBtn') }}</button>
+            </nav>
             <span class="totals"
               >↑ {{ fmtRate(data.summary.total_tx_bps, true) }}　↓
               {{ fmtRate(data.summary.total_rx_bps, true) }}</span
@@ -599,12 +575,12 @@ onUnmounted(() => {
                 ></span>
               </span>
               <span class="load-cell">
-                <small>{{ isZh ? '负载 · 1 / 5 / 15 分' : 'Load · 1 / 5 / 15m' }}</small>
+                <small>{{ t('statusLoadLabel') }}</small>
                 <b>{{ n.load_avg?.map((v) => v.toFixed(2)).join(' ') ?? '—' }}</b>
-                <small>{{ isZh ? '运行' : 'Up' }} {{ fmtUptime(n.uptime_seconds) }}</small>
+                <small>{{ t('statusUpPrefix') }} {{ fmtUptime(n.uptime_seconds) }}</small>
               </span>
               <span class="speeds">
-                <small>{{ isZh ? '实时速率' : 'Live rate' }}</small>
+                <small>{{ t('statusLiveRate') }}</small>
                 <b :key="n.network_tx_bps + 'tx'" class="roll"
                   >↑ <Quantity :value="fmtRate(n.network_tx_bps, true)"
                 /></b>
@@ -613,7 +589,7 @@ onUnmounted(() => {
                 /></b>
               </span>
               <span class="traffic">
-                <small>{{ isZh ? '月流量' : 'Monthly' }}</small>
+                <small>{{ t('statusMonthlyShort') }}</small>
                 <b><Quantity :value="fmtBytes(n.monthly_traffic?.total_bytes, true)" /></b>
                 <small v-if="n.monthly_traffic?.quota_bytes"
                   >/ {{ fmtBytes(n.monthly_traffic.quota_bytes, true) }} ·
@@ -621,8 +597,8 @@ onUnmounted(() => {
                 >
               </span>
               <span class="carriers">
-                <span v-for="(key, i) in carriers" :key="key">
-                  <small>{{ isZh ? ['电信', '联通', '移动'][i] : key.toUpperCase() }}</small>
+                <span v-for="key in carriers" :key="key">
+                  <small>{{ carrierName(key) }}</small>
                   <template v-if="n.sanwang?.available !== false && n.sanwang?.[key]">
                     <b :class="latencyClass(n.sanwang[key]?.avg_ms)"
                       ><Quantity :value="fmtLatency(n.sanwang[key]?.avg_ms)"
@@ -635,7 +611,7 @@ onUnmounted(() => {
                 </span>
               </span>
               <span class="expiry">
-                <small>{{ isZh ? '到期' : 'Expiry' }}</small>
+                <small>{{ t('statusExpiry') }}</small>
                 <b
                   :class="
                     n.days_until_expiry == null
@@ -649,12 +625,16 @@ onUnmounted(() => {
                   >{{ fmtExpiry(n.days_until_expiry) }}</b
                 >
                 <small
-                  >{{ isZh ? '上报' : 'Seen' }}
-                  {{ n.last_seen_seconds_ago == null ? '—' : n.last_seen_seconds_ago + elapsed + 's' }}</small
+                  >{{ t('statusSeen') }}
+                  {{
+                    n.last_seen_seconds_ago == null
+                      ? '—'
+                      : t('secondsUnit', { n: n.last_seen_seconds_ago + elapsed })
+                  }}</small
                 >
               </span>
               <span class="trend"
-                ><small>CPU · 1h</small>
+                ><small>{{ t('statusCpu1h') }}</small>
                 <svg
                   v-if="n.sparkline.length > 1"
                   viewBox="0 0 92 36"
@@ -672,18 +652,16 @@ onUnmounted(() => {
               <span class="chevron" aria-hidden="true">{{ expandedIds.has(n.id) ? '−' : '+' }}</span>
             </button>
             <div class="availability" :class="{ revealed: expandedIds.has(n.id) }">
-              <small>{{ isZh ? '90 天 · 在线小时占比' : '90d · hourly coverage' }} UTC</small>
+              <small>{{ t('statusCoverage90d') }}</small>
               <span class="days">
                 <i
                   v-for="(day, i) in days"
                   :key="day"
                   :class="n.daily?.[i] == null ? '' : n.daily[i] === 100 ? 'covered' : 'partial'"
-                  :title="
-                    day + ' · ' + (n.daily?.[i] == null ? (isZh ? '无记录' : 'No data') : percent(n.daily[i]))
-                  "
+                  :title="day + ' · ' + (n.daily?.[i] == null ? t('statusNoData') : percent(n.daily[i]))"
                 ></i>
               </span>
-              <small>{{ isZh ? '今天' : 'Today' }} {{ percent(n.daily?.[89] ?? null) }}</small>
+              <small>{{ t('statusToday') }} {{ percent(n.daily?.[89] ?? null) }}</small>
             </div>
             <div
               :id="'details-' + n.id"
@@ -700,19 +678,19 @@ onUnmounted(() => {
                       .join(' · ')
                   }}</span>
                   <span
-                    >{{ isZh ? '到期' : 'Expires' }} {{ n.expires_on || '—' }} ·
+                    >{{ t('statusExpiry') }} {{ n.expires_on || '—' }} ·
                     {{ fmtExpiry(n.days_until_expiry) }}</span
                   >
                   <span
-                    >{{ isZh ? '上报' : 'Seen' }}
+                    >{{ t('statusSeen') }}
                     {{ n.last_seen ? new Date(n.last_seen).toLocaleString() : '—' }}</span
                   >
                   <span
-                    >{{ isZh ? '负载' : 'Load' }} {{ n.load_avg?.join(' / ') || '—' }} ·
+                    >{{ t('colLoad') }} {{ n.load_avg?.join(' / ') || '—' }} ·
                     {{ fmtUptime(n.uptime_seconds) }}</span
                   >
                   <span v-if="n.monthly_traffic"
-                    >{{ isZh ? '本月' : 'Month' }} ↑ {{ fmtBytes(n.monthly_traffic.tx_bytes) }} ↓
+                    >{{ t('statusMonthPrefix') }} ↑ {{ fmtBytes(n.monthly_traffic.tx_bytes) }} ↓
                     {{ fmtBytes(n.monthly_traffic.rx_bytes) }} · {{ fmtBytes(n.monthly_traffic.total_bytes) }} /
                     {{ fmtBytes(n.monthly_traffic.quota_bytes) }}
                     {{ percent(trafficPct(n.monthly_traffic)) }}</span
@@ -721,32 +699,52 @@ onUnmounted(() => {
                     >{{ d.mount_point }} · {{ fmtBytes(d.used_bytes) }} / {{ fmtBytes(d.total_bytes) }}</span
                   >
                 </div>
-                <nav class="range-picker"><button v-for="range in ['1h','6h','24h','7d','30d']" :key="range" :aria-pressed="ranges[n.id]===range" @click="loadHistory(n.id,range)">{{range}}</button></nav>
+                <nav class="range-picker">
+                  <button
+                    v-for="range in ['1h', '6h', '24h', '7d', '30d']"
+                    :key="range"
+                    :aria-pressed="ranges[n.id] === range"
+                    @click="loadHistory(n.id, range)"
+                  >
+                    {{ range }}
+                  </button>
+                </nav>
                 <div v-if="charts[n.id]" class="histories">
                   <MetricChart
-                    :title="'CPU · '+ranges[n.id]"
+                    :title="t('statusCpuChart', { range: ranges[n.id] || '24h' })"
                     :timestamps="charts[n.id].times"
                     :series="[charts[n.id].usage[0]]"
                     :fixed-max="100"
                     :format-value="fmtPctVal"
                   />
-                  <MetricChart :title="'RAM · '+ranges[n.id]" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[1]]" :fixed-max="100" :format-value="fmtPctVal"/>
                   <MetricChart
-                    :title="(isZh?'网络':'Network')+' · '+ranges[n.id]"
+                    :title="t('statusRamChart', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="[charts[n.id].usage[1]]"
+                    :fixed-max="100"
+                    :format-value="fmtPctVal"
+                  />
+                  <MetricChart
+                    :title="t('statusNetworkChart', { range: ranges[n.id] || '24h' })"
                     :timestamps="charts[n.id].times"
                     :series="charts[n.id].rates"
                     :format-value="(v) => fmtRate(v, true)"
                   />
-                  <MetricChart :title="'Disk I/O · '+ranges[n.id]" :timestamps="charts[n.id].times" :series="charts[n.id].io" :format-value="v=>fmtRate(v,true)"/>
+                  <MetricChart
+                    :title="t('chartDiskIoTitle', { range: ranges[n.id] || '24h' })"
+                    :timestamps="charts[n.id].times"
+                    :series="charts[n.id].io"
+                    :format-value="(v) => fmtRate(v, true)"
+                  />
                   <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
                     <MetricChart
-                      :title="(isZh?'三网延迟':'Latency')+' · '+ranges[n.id]"
+                      :title="t('statusLatencyChart', { range: ranges[n.id] || '24h' })"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.latencySeries"
                       :format-value="fmtMsVal"
                     />
                     <MetricChart
-                      :title="(isZh?'三网丢包':'Loss')+' · '+ranges[n.id]"
+                      :title="t('statusLossChart', { range: ranges[n.id] || '24h' })"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.lossSeries"
                       :fixed-max="100"
@@ -763,7 +761,7 @@ onUnmounted(() => {
       <!-- Service Checks (completely hidden when empty; single-row style when non-empty) -->
       <template v-if="data.checks.length">
         <div class="status-section-title">
-          <span>{{ isZh ? '服务可用性' : 'Service Availability' }}</span>
+          <span>{{ t('statusServiceAvailability') }}</span>
           <span>{{ data.checks.length }}</span>
         </div>
         <section class="check-list">
@@ -781,7 +779,7 @@ onUnmounted(() => {
                 :key="idx"
                 class="check-bar-seg"
                 :class="bar.ok ? 'ok' : 'fail'"
-                :title="`${new Date(bar.ts * 1000).toLocaleTimeString()} · ${bar.ok ? 'OK' : 'FAIL'} · ${bar.latency_ms}ms`"
+                :title="`${new Date(bar.ts * 1000).toLocaleTimeString()} · ${bar.ok ? t('ok') : t('failed')} · ${bar.latency_ms}ms`"
               ></div>
               <div
                 v-for="pad in Math.max(0, 30 - c.history_bars.length)"
@@ -790,11 +788,11 @@ onUnmounted(() => {
               ></div>
             </div>
             <div class="check-row-foot">
-              <span>{{ isZh ? '可用率' : 'Uptime' }} {{ c.uptime_percent.toFixed(2) }}%</span>
+              <span>{{ t('statusUptime') }} {{ c.uptime_percent.toFixed(2) }}%</span>
               <span>
                 {{ c.latency_ms != null ? `${c.latency_ms} ms` : '—' }}
                 <template v-if="c.ssl_days_left != null">
-                  · SSL {{ c.ssl_days_left }}{{ isZh ? '天' : 'd' }}</template
+                  · {{ t('statusSslDays', { n: c.ssl_days_left }) }}</template
                 >
               </span>
             </div>
@@ -803,13 +801,13 @@ onUnmounted(() => {
       </template>
 
       <footer class="footer">
-        <span>Nodvanta v0.9.0</span>
+        <span>{{ t('footerStatusVersion') }}</span>
         <span>{{ new Date(data.generated_at).toLocaleTimeString() }}</span>
       </footer>
     </template>
     <nav class="utilities">
-      <button @click="load">{{ isZh ? '刷新' : 'Refresh' }}</button
-      ><a href="/">{{ isZh ? '后台' : 'Admin' }}</a>
+      <button @click="load">{{ t('refresh') }}</button
+      ><a href="/">{{ t('adminPortal') }}</a>
     </nav>
   </main>
 </template>

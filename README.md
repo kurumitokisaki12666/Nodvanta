@@ -2,7 +2,7 @@
 
 Lightweight, self-hosted server telemetry, service monitoring, alerting, and public status dashboard written in **Rust (Axum + SQLite)** and **Vue 3 + TypeScript** (compiled and embedded into a single server binary).
 
-Current release: **0.9.0** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
+Current release: **0.9.1** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
 
 [0.9.0 升级、配置、截图与验收范围](docs/status-0.9.0.md) · Back up the database before upgrading. Keep the generated nodvanta.key separately for restores. Web SSH remains unavailable.
 

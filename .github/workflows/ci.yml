@@ -22,6 +22,9 @@ jobs:
       - name: Install dependencies
         working-directory: web
         run: npm ci
+      - name: Check i18n parity and hardcoded template text
+        working-directory: web
+        run: npm run check:i18n
       - name: Typecheck
         working-directory: web
         run: npx vue-tsc --noEmit

@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
 
 export type ChartSeries = {
   label: string
@@ -94,7 +97,7 @@ function onMouseMove(ev: MouseEvent) {
         </span>
       </div>
     </div>
-    <div v-if="!timestamps.length" class="chart-empty">No history samples in this range yet.</div>
+    <div v-if="!timestamps.length" class="chart-empty">{{ t('chartEmpty') }}</div>
     <svg
       v-else
       :viewBox="`0 0 ${W} ${H}`"

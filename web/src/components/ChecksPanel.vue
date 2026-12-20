@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import Locations from './Locations.vue'
 import MetricChart from './MetricChart.vue'
+import { formatError, translateSeverity, translateStatus, useI18n } from '../i18n'
 
 type ServiceCheck = {
   id: number
@@ -46,6 +47,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
+const { lang, t } = useI18n()
 
 const checks = ref<ServiceCheck[]>([])
 const incidents = ref<Incident[]>([])
@@ -89,13 +91,13 @@ const probeSettings = ref({
   loss_danger_percent: '10',
 })
 
-const historyTimestamps = computed(() => history.value.map(p => p.ts))
+const historyTimestamps = computed(() => history.value.map((p) => p.ts))
 const latencySeries = computed(() => [
-  { label: 'Latency (ms)', color: '#83e5c0', values: history.value.map(p => p.latency_ms) },
+  { label: t('checkLatencySeries'), color: '#83e5c0', values: history.value.map((p) => p.latency_ms) },
 ])
 const lossPercent = computed(() => {
   if (!history.value.length) return 0
-  const failed = history.value.filter(p => !p.ok).length
+  const failed = history.value.filter((p) => !p.ok).length
   return (failed / history.value.length) * 100
 })
 
@@ -126,7 +128,7 @@ async function loadAll() {
       loss_danger_percent: settings.value.loss_danger_percent || '10',
     }
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to load service checks'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -144,10 +146,10 @@ async function createCheck() {
     checkForm.value.name = ''
     checkForm.value.target = ''
     checkForm.value.keyword = ''
-    msg.value = 'Service check created.'
+    msg.value = t('checkCreatedMsg')
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to create check'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -157,14 +159,18 @@ async function runCheck(c: ServiceCheck) {
   try {
     const r = await props.request(`/api/v1/checks/${c.id}/run`, { method: 'POST' })
     const res = (await r.json()) as CheckPoint
-    msg.value = `${c.name}: ${res.ok ? 'UP' : 'DOWN'} — ${res.message}`
+    msg.value = t('checkRunResultMsg', {
+      name: c.name,
+      state: res.ok ? t('up') : t('down'),
+      detail: res.message,
+    })
     await loadAll()
     if (selectedCheck.value?.id === c.id) {
       await loadHistory(c)
     }
     emit('changed')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Run failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -174,18 +180,18 @@ async function loadHistory(c: ServiceCheck) {
     const r = await props.request(`/api/v1/checks/${c.id}/history`)
     history.value = (await r.json()) as CheckPoint[]
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to load check history'
+    err.value = formatError(lang.value, e)
   }
 }
 
 async function deleteCheck(id: number) {
-  if (!window.confirm('Delete this service check?')) return
+  if (!window.confirm(t('confirmDeleteCheck'))) return
   try {
     await props.request(`/api/v1/checks/${id}`, { method: 'DELETE' })
     if (selectedCheck.value?.id === id) selectedCheck.value = null
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -198,9 +204,9 @@ async function toggleSetting(key: string, currentDefault: boolean) {
       body: JSON.stringify({ [key]: next }),
     })
     settings.value[key] = next
-    msg.value = `Updated ${key} = ${next}`
+    msg.value = t('settingUpdatedMsg', { key })
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to update setting'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -213,22 +219,22 @@ async function saveProbeSettings() {
       body: JSON.stringify(probeSettings.value),
     })
     Object.assign(settings.value, probeSettings.value)
-    msg.value = '已保存三网目标与告警/展示阈值（Agent 下次心跳自动同步）。'
+    msg.value = t('sanwangSavedMsg')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to save probe settings'
+    err.value = formatError(lang.value, e)
   }
 }
 
 async function clearSanwangHistory() {
-  if (!window.confirm('确认清空所有节点的三网历史记录？此操作不可撤销。')) return
+  if (!window.confirm(t('confirmClearSanwang'))) return
   err.value = ''
   msg.value = ''
   try {
     const r = await props.request('/api/v1/sanwang/history', { method: 'DELETE' })
     const res = (await r.json()) as { raw_deleted: number; hourly_deleted: number }
-    msg.value = `已清空三网历史：原始 ${res.raw_deleted} 条，小时聚合 ${res.hourly_deleted} 条。`
+    msg.value = t('sanwangClearedMsg', { raw: res.raw_deleted, hourly: res.hourly_deleted })
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to clear sanwang history'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -242,10 +248,10 @@ async function createIncident() {
     })
     incForm.value.title = ''
     incForm.value.body = ''
-    msg.value = 'Status incident published.'
+    msg.value = t('incidentPublishedMsg')
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to publish incident'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -262,17 +268,17 @@ async function resolveIncident(inc: Incident) {
     })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Failed to resolve incident'
+    err.value = formatError(lang.value, e)
   }
 }
 
 async function deleteIncident(id: number) {
-  if (!window.confirm('Delete this announcement?')) return
+  if (!window.confirm(t('confirmDeleteIncident'))) return
   try {
     await props.request(`/api/v1/incidents/${id}`, { method: 'DELETE' })
     await loadAll()
   } catch (e) {
-    err.value = e instanceof Error ? e.message : 'Delete failed'
+    err.value = formatError(lang.value, e)
   }
 }
 
@@ -284,11 +290,11 @@ onMounted(() => {
 <template>
   <div class="page-head">
     <div>
-      <div class="eyebrow">SERVICE MONITORING <span>·</span> STATUS PAGE</div>
-      <h1>Checks &amp; <em>incidents.</em></h1>
-      <p>HTTP, TCP, Ping (TCP fallback), DNS, and SSL certificate expiry checks with SSRF protection, plus public status page controls.</p>
+      <div class="eyebrow">{{ t('checksEyebrow') }}</div>
+      <h1>{{ t('checksTitle1') }}<em>{{ t('checksTitle2') }}</em></h1>
+      <p>{{ t('checksDesc') }}</p>
     </div>
-    <button class="refresh" @click="loadAll">↻ &nbsp; Refresh</button>
+    <button class="refresh" @click="loadAll">↻ {{ t('refresh') }}</button>
   </div>
 
   <p v-if="err" class="notice">{{ err }}</p>
@@ -296,123 +302,123 @@ onMounted(() => {
 
   <!-- STATUS PAGE, PRIVACY & SSRF SETTINGS -->
   <section class="panel panel-body">
-    <div class="eyebrow">GLOBAL POLICIES · PRIVACY</div>
-    <h2>公开状态页、隐私边界与 SSRF 策略</h2>
-    <p class="hint">公开接口始终严格屏蔽 IP、hostname、备注与令牌，下方仅控制公开节点的附加元数据展示。</p>
+    <div class="eyebrow">{{ t('policiesEyebrow') }}</div>
+    <h2>{{ t('policiesHeading') }}</h2>
+    <p class="hint">{{ t('policiesHint') }}</p>
     <div class="policy-row">
       <button class="nav-pill" :class="{ active: settings.public_status_enabled !== 'false' }" @click="toggleSetting('public_status_enabled', true)">
-        公开状态页 (/status): {{ settings.public_status_enabled !== 'false' ? '已开启' : '已关闭' }}
+        {{ t('policyPublicStatus', { state: settings.public_status_enabled !== 'false' ? t('stateOn') : t('stateOff') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_os !== 'false' }" @click="toggleSetting('public_show_os', true)">
-        公开系统/架构/内核: {{ settings.public_show_os !== 'false' ? '显示' : '隐藏' }}
+        {{ t('policyShowOs', { state: settings.public_show_os !== 'false' ? t('stateShow') : t('stateHide') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_mounts === 'true' }" @click="toggleSetting('public_show_mounts', false)">
-        公开挂载路径与用量: {{ settings.public_show_mounts === 'true' ? '显示' : '隐藏' }}
+        {{ t('policyShowMounts', { state: settings.public_show_mounts === 'true' ? t('stateShow') : t('stateHide') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_provider !== 'false' }" @click="toggleSetting('public_show_provider', true)">
-        公开服务商: {{ settings.public_show_provider !== 'false' ? '显示' : '隐藏' }}
+        {{ t('policyShowProvider', { state: settings.public_show_provider !== 'false' ? t('stateShow') : t('stateHide') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_expiry !== 'false' }" @click="toggleSetting('public_show_expiry', true)">
-        公开到期日: {{ settings.public_show_expiry !== 'false' ? '显示' : '隐藏' }}
+        {{ t('policyShowExpiry', { state: settings.public_show_expiry !== 'false' ? t('stateShow') : t('stateHide') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_sanwang !== 'false' }" @click="toggleSetting('public_show_sanwang', true)">
-        公开三网延迟: {{ settings.public_show_sanwang !== 'false' ? '显示' : '隐藏' }}
+        {{ t('policyShowSanwang', { state: settings.public_show_sanwang !== 'false' ? t('stateShow') : t('stateHide') }) }}
       </button>
       <button class="nav-pill" :class="{ active: settings.allow_private_checks === 'true' }" @click="toggleSetting('allow_private_checks', false)">
-        允许内网检测 (SSRF 放行): {{ settings.allow_private_checks === 'true' ? '已放行' : '默认拦截' }}
+        {{ t('policyAllowPrivate', { state: settings.allow_private_checks === 'true' ? t('stateAllowed') : t('stateBlocked') }) }}
       </button>
-      <a class="nav-pill" href="/status" target="_blank" rel="noopener">打开 /status ↗</a>
+      <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('openStatusLink') }}</a>
     </div>
   </section>
 
   <!-- SANWANG TARGETS & VISUAL THRESHOLDS -->
   <section class="panel panel-body">
-    <div class="eyebrow">SANWANG ICMP/TCP · THRESHOLDS</div>
-    <h2>三网探测目标（机器 → 国内）与预警阈值</h2>
-    <p class="hint">默认采用原生 ICMP Echo（需 Agent 具备 CAP_NET_RAW 能力）；切换为 TCP 模式时支持指定 IP:端口。注意默认三目标归属地不同（上海/重庆/上海），横向对比存在地理差。</p>
+    <div class="eyebrow">{{ t('sanwangConfigEyebrow') }}</div>
+    <h2>{{ t('sanwangConfigHeading') }}</h2>
+    <p class="hint">{{ t('sanwangConfigHint') }}</p>
     <form class="sec-form" @submit.prevent="saveProbeSettings">
       <div class="form-grid">
         <label>
-          探测模式
+          {{ t('probeModeLabel') }}
           <select v-model="probeSettings.sanwang_mode">
-            <option value="icmp">ICMP Echo（默认）</option>
-            <option value="tcp">TCP（TCPing）</option>
+            <option value="icmp">{{ t('probeModeIcmp') }}</option>
+            <option value="tcp">{{ t('probeModeTcp') }}</option>
           </select>
         </label>
-        <label>电信目标（上海 AS4812）<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" /></label>
-        <label>联通目标（重庆 AS4837）<input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" /></label>
-        <label>移动目标（上海 AS24400）<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" /></label>
-        <label>探测周期 (秒)<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
-        <label>磁盘标黄阈值 (%)<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
-        <label>磁盘标红阈值 (%)<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>
-        <label>延迟标黄阈值 (ms)<input v-model="probeSettings.latency_warn_ms" type="number" min="1" max="5000" /></label>
-        <label>延迟标红阈值 (ms)<input v-model="probeSettings.latency_danger_ms" type="number" min="1" max="10000" /></label>
+        <label>{{ t('targetCtLabel') }}<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" /></label>
+        <label>{{ t('targetCuLabel') }}<input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" /></label>
+        <label>{{ t('targetCmLabel') }}<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" /></label>
+        <label>{{ t('probeIntervalLabel') }}<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
+        <label>{{ t('diskWarnLabel') }}<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
+        <label>{{ t('diskDangerLabel') }}<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>
+        <label>{{ t('latencyWarnLabel') }}<input v-model="probeSettings.latency_warn_ms" type="number" min="1" max="5000" /></label>
+        <label>{{ t('latencyDangerLabel') }}<input v-model="probeSettings.latency_danger_ms" type="number" min="1" max="10000" /></label>
       </div>
       <div class="policy-row" style="margin-top: 10px">
-        <button class="add">保存配置</button>
-        <button type="button" class="mini danger" @click="clearSanwangHistory">清空三网历史</button>
+        <button class="add">{{ t('saveConfigBtn') }}</button>
+        <button type="button" class="mini danger" @click="clearSanwangHistory">{{ t('clearSanwangHistoryBtn') }}</button>
       </div>
     </form>
   </section>
 
   <!-- ADD CHECK -->
   <section class="panel panel-body">
-    <div class="eyebrow">SYNTHETIC CHECKS</div>
-    <h2>Add service check</h2>
+    <div class="eyebrow">{{ t('syntheticChecksEyebrow') }}</div>
+    <h2>{{ t('addCheckHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createCheck">
       <div class="form-grid">
-        <label>Name<input v-model="checkForm.name" required placeholder="Homepage HTTPS / TLS Cert" /></label>
+        <label>{{ t('colName') }}<input v-model="checkForm.name" required :placeholder="t('checkNamePh')" /></label>
         <label>
-          Type
+          {{ t('colType') }}
           <select v-model="checkForm.kind">
-            <option value="http">HTTP / HTTPS</option>
-            <option value="tcp">TCP Port</option>
-            <option value="ping">Ping / Latency (TCP fallback)</option>
-            <option value="dns">DNS Resolution</option>
-            <option value="ssl">SSL Certificate Expiry</option>
+            <option value="http">{{ t('checkKindHttp') }}</option>
+            <option value="tcp">{{ t('checkKindTcp') }}</option>
+            <option value="ping">{{ t('checkKindPing') }}</option>
+            <option value="dns">{{ t('checkKindDns') }}</option>
+            <option value="ssl">{{ t('checkKindSsl') }}</option>
           </select>
         </label>
-        <label>Target<input v-model="checkForm.target" required placeholder="https://example.com or example.com:443" /></label>
-        <label>Interval (sec)<input v-model.number="checkForm.interval_sec" type="number" min="10" /></label>
-        <label v-if="checkForm.kind === 'http'">Expected HTTP status<input v-model.number="checkForm.expected_status" type="number" /></label>
-        <label v-if="checkForm.kind === 'http'">Keyword (optional)<input v-model="checkForm.keyword" placeholder="OK" /></label>
-        <label v-if="checkForm.kind === 'ssl'">SSL warn days<input v-model.number="checkForm.ssl_warn_days" type="number" min="1" /></label>
+        <label>{{ t('colTarget') }}<input v-model="checkForm.target" required :placeholder="t('checkTargetPh')" /></label>
+        <label>{{ t('checkIntervalLabel') }}<input v-model.number="checkForm.interval_sec" type="number" min="10" /></label>
+        <label v-if="checkForm.kind === 'http'">{{ t('checkExpectedStatus') }}<input v-model.number="checkForm.expected_status" type="number" /></label>
+        <label v-if="checkForm.kind === 'http'">{{ t('checkKeywordLabel') }}<input v-model="checkForm.keyword" :placeholder="t('checkKeywordPh')" /></label>
+        <label v-if="checkForm.kind === 'ssl'">{{ t('checkSslWarnDays') }}<input v-model.number="checkForm.ssl_warn_days" type="number" min="1" /></label>
       </div>
-      <label class="check"><input v-model="checkForm.public" type="checkbox" /> Display on public status page</label>
-      <button class="add">Create check</button>
+      <label class="check"><input v-model="checkForm.public" type="checkbox" /> {{ t('checkPublicLabel') }}</label>
+      <button class="add">{{ t('createCheckBtn') }}</button>
     </form>
 
     <div v-if="checks.length" class="table-wrap" style="margin-top: 16px">
       <table>
         <thead>
           <tr>
-            <th>NAME</th>
-            <th>TYPE</th>
-            <th>TARGET</th>
-            <th>STATUS</th>
-            <th>LATENCY</th>
-            <th>SSL DAYS</th>
-            <th>MESSAGE</th>
-            <th>ACTIONS</th>
+            <th>{{ t('colName') }}</th>
+            <th>{{ t('colType') }}</th>
+            <th>{{ t('colTarget') }}</th>
+            <th>{{ t('colStatus') }}</th>
+            <th>{{ t('colLatency') }}</th>
+            <th>{{ t('colSslDays') }}</th>
+            <th>{{ t('colMessage') }}</th>
+            <th>{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="c in checks" :key="c.id">
-            <td>{{ c.name }} <small v-if="c.public" class="green">[public]</small></td>
-            <td><code>{{ c.kind }}</code></td>
-            <td>{{ c.target }}<Locations v-if="c.kind!=='ssl'" :id="c.id" :request="request"/></td>
+            <td>{{ c.name }} <small v-if="c.public" class="green">{{ t('publicTag') }}</small></td>
+            <td><code>{{ c.kind.toUpperCase() }}</code></td>
+            <td>{{ c.target }}<Locations v-if="c.kind !== 'ssl'" :id="c.id" :request="request" /></td>
             <td>
               <span class="status" :class="c.last_status === 'up' ? 'is-online' : 'is-offline'">
-                <i></i>{{ c.last_status }}
+                <i></i>{{ translateStatus(lang, c.last_status) }}
               </span>
             </td>
             <td>{{ c.last_latency_ms != null ? `${c.last_latency_ms} ms` : '—' }}</td>
-            <td>{{ c.last_ssl_days != null ? `${c.last_ssl_days} d` : '—' }}</td>
+            <td>{{ c.last_ssl_days != null ? t('daysUnit', { n: c.last_ssl_days }) : '—' }}</td>
             <td>{{ c.last_message || '—' }}</td>
             <td>
-              <button class="mini" @click="runCheck(c)">Run</button>
-              <button class="mini" @click="loadHistory(c)">Chart</button>
-              <button class="mini danger" @click="deleteCheck(c.id)">Delete</button>
+              <button class="mini" @click="runCheck(c)">{{ t('run') }}</button>
+              <button class="mini" @click="loadHistory(c)">{{ t('chart') }}</button>
+              <button class="mini danger" @click="deleteCheck(c.id)">{{ t('delete') }}</button>
             </td>
           </tr>
         </tbody>
@@ -422,10 +428,10 @@ onMounted(() => {
 
   <!-- CHECK LATENCY & LOSS CHART -->
   <section v-if="selectedCheck" class="panel panel-body">
-    <div class="eyebrow">LATENCY &amp; AVAILABILITY HISTORY</div>
-    <h2>{{ selectedCheck.name }} — Packet/Check Loss: {{ lossPercent.toFixed(1) }}%</h2>
+    <div class="eyebrow">{{ t('checkHistoryEyebrow') }}</div>
+    <h2>{{ t('checkHistoryHeading', { name: selectedCheck.name, loss: lossPercent.toFixed(1) }) }}</h2>
     <MetricChart
-      :title="`${selectedCheck.name} Latency`"
+      :title="t('checkLatencyChartTitle', { name: selectedCheck.name })"
       :timestamps="historyTimestamps"
       :series="latencySeries"
       :format-value="fmtMs"
@@ -434,44 +440,44 @@ onMounted(() => {
 
   <!-- STATUS INCIDENTS -->
   <section class="panel panel-body">
-    <div class="eyebrow">PUBLIC ANNOUNCEMENTS</div>
-    <h2>Maintenance &amp; incident notices</h2>
+    <div class="eyebrow">{{ t('announcementsEyebrow') }}</div>
+    <h2>{{ t('announcementsHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createIncident">
       <div class="form-grid">
-        <label>Title<input v-model="incForm.title" required placeholder="Scheduled network maintenance" /></label>
+        <label>{{ t('colTitle') }}<input v-model="incForm.title" required :placeholder="t('incidentTitlePh')" /></label>
         <label>
-          Severity
+          {{ t('colSeverity') }}
           <select v-model="incForm.severity">
-            <option value="info">Maintenance / Info</option>
-            <option value="warning">Degraded</option>
-            <option value="critical">Outage</option>
+            <option value="info">{{ t('sevInfo') }}</option>
+            <option value="warning">{{ t('sevWarning') }}</option>
+            <option value="critical">{{ t('sevCritical') }}</option>
           </select>
         </label>
       </div>
-      <label>Details<textarea v-model="incForm.body" rows="3" required></textarea></label>
-      <button class="add">Publish notice</button>
+      <label>{{ t('incidentDetailsLabel') }}<textarea v-model="incForm.body" rows="3" required></textarea></label>
+      <button class="add">{{ t('publishNoticeBtn') }}</button>
     </form>
 
     <div v-if="incidents.length" class="table-wrap" style="margin-top: 16px">
       <table>
         <thead>
           <tr>
-            <th>TITLE</th>
-            <th>SEVERITY</th>
-            <th>STATUS</th>
-            <th>CREATED</th>
-            <th>ACTIONS</th>
+            <th>{{ t('colTitle') }}</th>
+            <th>{{ t('colSeverity') }}</th>
+            <th>{{ t('colStatus') }}</th>
+            <th>{{ t('colCreated') }}</th>
+            <th>{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="inc in incidents" :key="inc.id">
             <td>{{ inc.title }}</td>
-            <td><code>{{ inc.severity }}</code></td>
-            <td>{{ inc.status }}</td>
+            <td>{{ translateSeverity(lang, inc.severity) }}</td>
+            <td>{{ translateStatus(lang, inc.status) }}</td>
             <td>{{ new Date(inc.created_at).toLocaleString() }}</td>
             <td>
-              <button v-if="inc.status !== 'resolved'" class="mini" @click="resolveIncident(inc)">Resolve</button>
-              <button class="mini danger" @click="deleteIncident(inc.id)">Delete</button>
+              <button v-if="inc.status !== 'resolved'" class="mini" @click="resolveIncident(inc)">{{ t('resolve') }}</button>
+              <button class="mini danger" @click="deleteIncident(inc.id)">{{ t('delete') }}</button>
             </td>
           </tr>
         </tbody>

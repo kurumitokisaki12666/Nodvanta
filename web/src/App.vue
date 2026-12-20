@@ -7,7 +7,20 @@ import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
 import OtpPanel from "./components/OtpPanel.vue"
 import ToolsPanel from './components/ToolsPanel.vue'
-import { translate, type Lang } from './i18n'
+import {
+  currentLang,
+  formatAgo,
+  formatDuration,
+  formatError,
+  formatExpiry,
+  toggleCurrentLang,
+  translate,
+  translateAuditAction,
+  translateAuditDetail,
+  translateStatus,
+  translateThemeName,
+  type MessageKey,
+} from './i18n'
 
 type Tab = 'nodes' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
@@ -160,17 +173,17 @@ const emptyMeta = (): Meta => ({
 
 const tab = ref<Tab>('nodes')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
-const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
+const lang = currentLang
 const theme = ref<string>(
   builtins.includes(localStorage.getItem('nodvanta_theme') || '')
     ? (localStorage.getItem('nodvanta_theme') as string)
     : 'dark',
 )
-const t = (key: string) => translate(lang.value, key)
+const t = (key: MessageKey, params?: Record<string, string | number>) =>
+  translate(lang.value, key, params)
 
 function toggleLang() {
-  lang.value = lang.value === 'zh' ? 'en' : 'zh'
-  localStorage.setItem('nodvanta_lang', lang.value)
+  toggleCurrentLang()
 }
 
 function setTheme(next: string) {
@@ -180,17 +193,11 @@ function setTheme(next: string) {
 }
 
 function toggleTheme() {
-  const keys=[...builtins,...packs.value.map(p=>p.name)]
-  setTheme(keys[(keys.indexOf(theme.value)+1)%keys.length])
+  const keys = [...builtins, ...packs.value.map((p) => p.name)]
+  setTheme(keys[(keys.indexOf(theme.value) + 1) % keys.length])
 }
 
-const themeButtonLabel = computed(() => {
-  if(theme.value==='frost')return lang.value==='zh'?'磨砂':'Frost'
-  if(!builtins.includes(theme.value))return theme.value
-  if (theme.value === 'kurumi') return lang.value === 'zh' ? '狂三' : 'Kurumi'
-  if (theme.value === 'light') return lang.value === 'zh' ? '浅色' : 'Light'
-  return lang.value === 'zh' ? '深色' : 'Dark'
-})
+const themeButtonLabel = computed(() => translateThemeName(lang.value, theme.value))
 
 const barClass = (pctVal: number, isCpu = false) =>
   pctVal >= 90 ? 'danger' : pctVal >= 80 ? 'warn' : isCpu ? 'is-cpu' : ''
@@ -239,11 +246,11 @@ const metricsLoading = ref(false)
 const selectedNode = computed(() => nodes.value.find(n => n.id === selectedNodeId.value) ?? null)
 const chartTimestamps = computed(() => metricsSeries.value?.points.map(p => p.ts) ?? [])
 const cpuChartSeries = computed(() => [
-  { label: 'CPU', color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.cpu_percent) ?? [] },
+  { label: t('chartCpuUsageSeries'), color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.cpu_percent) ?? [] },
 ])
 const memChartSeries = computed(() => [
   {
-    label: 'RAM',
+    label: t('chartMemUsageSeries'),
     color: '#6bb8ff',
     values:
       metricsSeries.value?.points.map(p =>
@@ -251,13 +258,13 @@ const memChartSeries = computed(() => [
       ) ?? [],
   },
 ])
-const ioSeries = computed(()=>[
- { label:'Read',color:'var(--accent)',values:metricsSeries.value?.points.map(p=>p.io_read)??[] },
- { label:'Write',color:'var(--text-secondary)',values:metricsSeries.value?.points.map(p=>p.io_write)??[] },
+const ioSeries = computed(() => [
+  { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: metricsSeries.value?.points.map(p => p.io_read) ?? [] },
+  { label: t('chartDiskWriteSeries'), color: 'var(--text-secondary)', values: metricsSeries.value?.points.map(p => p.io_write) ?? [] },
 ])
 const diskChartSeries = computed(() => [
   {
-    label: 'Disk',
+    label: t('chartDiskUsageSeries'),
     color: '#f2b880',
     values:
       metricsSeries.value?.points.map(p =>
@@ -266,8 +273,8 @@ const diskChartSeries = computed(() => [
   },
 ])
 const netChartSeries = computed(() => [
-  { label: 'RX', color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.net_rx_bps) ?? [] },
-  { label: 'TX', color: '#c49bff', values: metricsSeries.value?.points.map(p => p.net_tx_bps) ?? [] },
+  { label: t('chartNetRxSeries'), color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.net_rx_bps) ?? [] },
+  { label: t('chartNetTxSeries'), color: '#c49bff', values: metricsSeries.value?.points.map(p => p.net_tx_bps) ?? [] },
 ])
 
 const rate = (bps: number) => `${bytes(bps)}/s`
@@ -298,7 +305,7 @@ async function loadNodeMetrics() {
     metricsSeries.value = (await r.json()) as MetricsSeries
     sanwangSeries.value = (await swr.json()) as SanwangSeries
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to load metrics history'
+    error.value = formatError(lang.value, e)
   } finally {
     metricsLoading.value = false
   }
@@ -318,14 +325,14 @@ const sanwangChart = computed(() => {
   return {
     timestamps,
     latency: [
-      { label: '电信 (ms)', color: '#22c55e', values: pick(s.ct, 'avg_ms') },
-      { label: '联通 (ms)', color: '#60a5fa', values: pick(s.cu, 'avg_ms') },
-      { label: '移动 (ms)', color: '#f59e0b', values: pick(s.cm, 'avg_ms') },
+      { label: t('carrierCtMs'), color: '#22c55e', values: pick(s.ct, 'avg_ms') },
+      { label: t('carrierCuMs'), color: '#60a5fa', values: pick(s.cu, 'avg_ms') },
+      { label: t('carrierCmMs'), color: '#f59e0b', values: pick(s.cm, 'avg_ms') },
     ],
     loss: [
-      { label: '电信丢包 (%)', color: '#22c55e', values: pick(s.ct, 'loss_percent') },
-      { label: '联通丢包 (%)', color: '#60a5fa', values: pick(s.cu, 'loss_percent') },
-      { label: '移动丢包 (%)', color: '#f59e0b', values: pick(s.cm, 'loss_percent') },
+      { label: t('carrierCtLoss'), color: '#22c55e', values: pick(s.ct, 'loss_percent') },
+      { label: t('carrierCuLoss'), color: '#60a5fa', values: pick(s.cu, 'loss_percent') },
+      { label: t('carrierCmLoss'), color: '#f59e0b', values: pick(s.cm, 'loss_percent') },
     ],
   }
 })
@@ -347,7 +354,7 @@ const online = (node: Node) =>
   node.status ? node.status === 'online' : !!node.last_seen && now.value - Date.parse(node.last_seen) < 90_000
 const nodeStatusLabel = (node: Node) => {
   const s = node.status || (online(node) ? 'online' : node.last_seen ? 'offline' : 'pending')
-  return t(s)
+  return translateStatus(lang.value, s)
 }
 const onlineCount = computed(() => nodes.value.filter(online).length)
 
@@ -452,9 +459,9 @@ const bytes = (n: number) => {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 const age = (iso: string | null) => {
-  if (!iso) return 'Never'
+  if (!iso) return t('never')
   const s = Math.max(0, Math.floor((now.value - Date.parse(iso)) / 1000))
-  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`
+  return formatAgo(lang.value, s)
 }
 const formatTime = (iso: string) => {
   const d = new Date(iso)
@@ -503,17 +510,17 @@ async function login() {
       credentials: 'same-origin',
     })
     if (!r.ok) {
-      throw new Error(
-        r.status === 429 ? 'Too many attempts. Wait before trying again.' : 'Invalid credentials or TOTP.',
-      )
+      error.value = r.status === 429 ? t('errRateLimited') : t('loginFailed')
+      return
     }
     const result = (await r.json()) as { csrf_token: string }
     csrf.value = result.csrf_token
     loggedIn.value = true
-    loginForm.value.password = '';loginForm.value.otp=''
+    loginForm.value.password = ''
+    loginForm.value.otp = ''
     await refresh()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Login failed'
+    error.value = formatError(lang.value, e, 'loginFailed')
   }
 }
 
@@ -544,7 +551,7 @@ async function refresh() {
     }
     error.value = ''
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'API unavailable'
+    error.value = formatError(lang.value, e, 'errNetwork')
   } finally {
     loading.value = false
   }
@@ -607,7 +614,7 @@ async function createNode() {
     tagsText.value = ''
     await refresh()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Could not save node'
+    error.value = formatError(lang.value, e)
   }
 }
 
@@ -620,12 +627,12 @@ function editNode(node: Node) {
 }
 
 async function removeNode(node: Node) {
-  if (!window.confirm(`Delete node ${node.id}? This revokes its token.`)) return
+  if (!window.confirm(t('confirmDeleteNode', { id: node.id }))) return
   try {
     await request(`/api/v1/nodes/${encodeURIComponent(node.id)}`, { method: 'DELETE' })
     await refresh()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Delete failed'
+    error.value = formatError(lang.value, e)
   }
 }
 
@@ -638,16 +645,16 @@ async function rotate(node: Node) {
     enrollmentId.value = node.id
     createdToken.value = result.token
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Token rotation failed'
+    error.value = formatError(lang.value, e)
   }
 }
 
 async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)
-    statusMsg.value = 'Copied to clipboard.'
+    statusMsg.value = t('copied')
   } catch {
-    error.value = 'Clipboard access is unavailable; select and copy manually.'
+    error.value = t('clipboardUnavailable')
   }
 }
 
@@ -665,7 +672,7 @@ async function submitPasswordChange() {
   error.value = ''
   statusMsg.value = ''
   if (pwForm.value.new_password !== pwForm.value.confirm_password) {
-    error.value = 'New password and confirmation do not match.'
+    error.value = t('pwMismatchErr')
     return
   }
   pwBusy.value = true
@@ -679,17 +686,17 @@ async function submitPasswordChange() {
       }),
     })
     pwForm.value = { current_password: '', new_password: '', confirm_password: '', revoke_other_sessions: true }
-    statusMsg.value = 'Password updated successfully.'
+    statusMsg.value = t('pwUpdatedMsg')
     await loadSecurityData()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Password change failed'
+    error.value = formatError(lang.value, e)
   } finally {
     pwBusy.value = false
   }
 }
 
 async function revokeSession(s: SessionInfo) {
-  if (!window.confirm(s.current ? 'Revoke your current session and sign out?' : `Revoke session ${s.id}?`)) return
+  if (!window.confirm(s.current ? t('confirmRevokeCurrent') : t('confirmRevokeSession', { id: s.id }))) return
   try {
     await request(`/api/v1/auth/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' })
     if (s.current) {
@@ -699,7 +706,7 @@ async function revokeSession(s: SessionInfo) {
       await loadSecurityData()
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Session revocation failed'
+    error.value = formatError(lang.value, e)
   }
 }
 
@@ -716,9 +723,9 @@ async function exportBackup() {
     a.download = `nodvanta-backup-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
-    statusMsg.value = 'Backup exported (node tokens are excluded by design).'
+    statusMsg.value = t('exportSuccessMsg')
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Export failed'
+    error.value = formatError(lang.value, e)
   }
 }
 
@@ -738,7 +745,7 @@ async function submitImport() {
   statusMsg.value = ''
   importResult.value = null
   if (!importJson.value.trim()) {
-    error.value = 'Select a backup JSON file or paste backup JSON first.'
+    error.value = t('importEmptyErr')
     return
   }
   importBusy.value = true
@@ -749,10 +756,13 @@ async function submitImport() {
       body: importJson.value,
     })
     importResult.value = (await r.json()) as ImportResult
-    statusMsg.value = `Import complete: ${importResult.value.created_nodes} created, ${importResult.value.updated_nodes} updated.`
+    statusMsg.value = t('importDoneMsg', {
+      created: importResult.value.created_nodes,
+      updated: importResult.value.updated_nodes,
+    })
     await refresh()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Import failed'
+    error.value = formatError(lang.value, e)
   } finally {
     importBusy.value = false
   }
@@ -791,19 +801,15 @@ onMounted(() => {
 
   <main v-else-if="!loggedIn" class="auth-page">
     <form class="auth-card" @submit.prevent="login">
-      <p class="eyebrow">NODVANTA · {{ lang === 'zh' ? '管理员登录' : 'ADMIN' }}</p>
+      <p class="eyebrow">{{ t('adminEyebrow') }}</p>
       <h1>{{ t('signIn') }}</h1>
-      <p class="hint">{{ lang === 'zh' ? '登录以管理服务器探针、检测任务与告警规则。' : 'Sign in to manage your server probes.' }}</p>
-      <label>{{ lang === 'zh' ? '用户名' : 'Username' }}<input v-model="loginForm.username" autocomplete="username" required /></label>
-      <label>{{ lang === 'zh' ? '密码' : 'Password' }}<input v-model="loginForm.password" type="password" autocomplete="current-password" required minlength="12" /></label>
-<label>TOTP · 仅绑定后填写<input v-model="loginForm.otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"/></label>
+      <p class="hint">{{ t('loginHint') }}</p>
+      <label>{{ t('username') }}<input v-model="loginForm.username" autocomplete="username" required /></label>
+      <label>{{ t('password') }}<input v-model="loginForm.password" type="password" autocomplete="current-password" required minlength="12" /></label>
+      <label>{{ t('totpOptionalLabel') }}<input v-model="loginForm.otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" /></label>
       <p v-if="error" class="error">{{ error }}</p>
-      <button class="primary" :disabled="loading">{{ loading ? (lang === 'zh' ? '加载中…' : 'Loading…') : t('signIn') }}</button>
-      <p class="hint recovery-note">
-        {{ lang === 'zh'
-          ? '密码找回仅支持服务端宿主机 CLI 重置：设置 NODVANTA_ADMIN_PASSWORD 后运行 nodvanta-server --reset-admin-password。'
-          : 'Password recovery is CLI-only on the server host: set NODVANTA_ADMIN_PASSWORD and run nodvanta-server --reset-admin-password.' }}
-      </p>
+      <button class="primary" :disabled="loading">{{ loading ? t('loading') : t('signIn') }}</button>
+      <p class="hint recovery-note">{{ t('recoveryNote') }}</p>
     </form>
   </main>
 
@@ -821,7 +827,7 @@ onMounted(() => {
 
     <section class="content">
       <header class="topbar">
-        <div class="wordmark">NODVANTA <span>INFRASTRUCTURE</span></div>
+        <div class="wordmark">{{ t('brandName') }} <span>{{ t('brandInfra') }}</span></div>
         <div class="top-nav">
           <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">{{ t('nodes') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'checks' }" @click="switchTab('checks')">{{ t('checks') }}</button>
@@ -833,7 +839,7 @@ onMounted(() => {
           <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
           <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
           <button type="button" class="text-button" @click="toggleTheme">{{ themeButtonLabel }}</button>
-          <button type="button" class="text-button" @click="toggleLang">{{ lang === 'zh' ? 'EN' : '中文' }}</button>
+          <button type="button" class="text-button" @click="toggleLang">{{ t('langSwitch') }}</button>
           <button type="button" class="text-button" @click="logout">{{ t('signOut') }}</button>
         </div>
       </header>
@@ -847,14 +853,14 @@ onMounted(() => {
         <template v-if="selectedNode">
           <div class="page-head">
             <div>
-              <button type="button" class="text-button back-btn" @click="selectedNodeId = null">← Back to Fleet</button>
-              <div class="eyebrow">NODE TELEMETRY <span>·</span> {{ selectedNode.id }}</div>
+              <button type="button" class="text-button back-btn" @click="selectedNodeId = null">{{ t('backToFleet') }}</button>
+              <div class="eyebrow">{{ t('nodeTelemetryEyebrow', { id: selectedNode.id }) }}</div>
               <h1>{{ selectedNode.metadata.name || selectedNode.telemetry?.hostname || selectedNode.id }}</h1>
               <p>
-                {{ selectedNode.telemetry?.os_name || 'No telemetry yet' }}
-                <template v-if="selectedNode.telemetry?.kernel_version"> · Kernel {{ selectedNode.telemetry.kernel_version }}</template>
+                {{ selectedNode.telemetry?.os_name || t('noTelemetryYet') }}
+                <template v-if="selectedNode.telemetry?.kernel_version"> · {{ t('kernelLabel', { ver: selectedNode.telemetry.kernel_version }) }}</template>
                 <template v-if="selectedNode.telemetry?.arch"> ({{ selectedNode.telemetry.arch }})</template>
-                <template v-if="selectedNode.telemetry?.agent_version"> · Agent v{{ selectedNode.telemetry.agent_version }}</template>
+                <template v-if="selectedNode.telemetry?.agent_version"> · {{ t('agentLabel', { ver: selectedNode.telemetry.agent_version }) }}</template>
               </p>
             </div>
             <div class="range-bar">
@@ -868,69 +874,74 @@ onMounted(() => {
               >
                 {{ r }}
               </button>
-              <button type="button" class="refresh" @click="refresh">↻</button>
+              <button type="button" class="refresh" :title="t('refresh')" @click="refresh">↻</button>
             </div>
           </div>
 
           <div class="detail-meta-grid">
             <article class="stat-card">
-              <span>STATUS &amp; UPTIME</span>
-              <strong :class="online(selectedNode) ? 'green' : ''">{{ online(selectedNode) ? 'Online' : selectedNode.last_seen ? 'Offline' : 'Pending' }}</strong>
+              <span>{{ t('cardStatusUptime') }}</span>
+              <strong :class="online(selectedNode) ? 'green' : ''">{{ nodeStatusLabel(selectedNode) }}</strong>
               <small>
-                {{ selectedNode.telemetry ? `${Math.floor(selectedNode.telemetry.uptime_seconds / 86400)}d ${Math.floor((selectedNode.telemetry.uptime_seconds % 86400) / 3600)}h` : '—' }}
+                {{ selectedNode.telemetry ? formatDuration(lang, selectedNode.telemetry.uptime_seconds) : '—' }}
                 · {{ age(selectedNode.last_seen) }}
               </small>
             </article>
             <article class="stat-card">
-              <span>LOAD &amp; PROCESSES</span>
-              <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : 'Unknown' }}</strong>
+              <span>{{ t('cardLoadProcesses') }}</span>
+              <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : t('unknown') }}</strong>
               <small>
-                Processes: {{ selectedNode.telemetry?.process_count ?? '—' }} ·
-                Temp: {{ selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : 'Unknown' }}
+                {{ t('processesCount', { n: selectedNode.telemetry?.process_count ?? '—' }) }} ·
+                {{ t('tempLabel', { val: selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : t('unknown') }) }}
               </small>
             </article>
             <article class="stat-card">
-              <span>NETWORK &amp; IP</span>
+              <span>{{ t('cardNetworkIp') }}</span>
               <strong>{{ selectedNode.telemetry ? `↓ ${rate(selectedNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
               <small>
                 ↑ {{ selectedNode.telemetry ? rate(selectedNode.telemetry.network_tx_bps ?? 0) : '—' }} ·
-                IPv4: {{ selectedNode.telemetry?.ipv4 || 'Unknown' }}
+                IPv4: {{ selectedNode.telemetry?.ipv4 || t('unknown') }}
                 <template v-if="selectedNode.telemetry?.ipv6"> · IPv6: {{ selectedNode.telemetry.ipv6 }}</template>
               </small>
             </article>
             <article class="stat-card">
-              <span>MONTHLY TRAFFIC &amp; SWAP</span>
+              <span>{{ t('cardTrafficSwap') }}</span>
               <strong>{{ selectedNode.monthly_traffic ? bytes(selectedNode.monthly_traffic.total_bytes) : '0 B' }}</strong>
               <small>
                 <template v-if="selectedNode.metadata.traffic_quota_bytes">
-                  Quota: {{ bytes(selectedNode.metadata.traffic_quota_bytes) }} ({{ trafficPercent(selectedNode)?.toFixed(1) }}%)
+                  {{ t('quotaLabel', { total: bytes(selectedNode.metadata.traffic_quota_bytes), pct: trafficPercent(selectedNode)?.toFixed(1) ?? '0' }) }}
                 </template>
-                <template v-else>No quota configured</template>
-                · Swap: {{ selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }}
+                <template v-else>{{ t('noQuotaConfigured') }}</template>
+                · {{ t('swapLabel', { val: selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }) }}
               </small>
             </article>
           </div>
 
           <p v-if="selectedNode.telemetry?.sanwang?.available === false" class="notice">
-            三网探测不可用（{{ (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase() }}）：{{ selectedNode.telemetry.sanwang.error || '权限不足，请检查 CAP_NET_RAW' }}
+            {{
+              t('sanwangUnavailable', {
+                mode: (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase(),
+                reason: selectedNode.telemetry.sanwang.error || t('sanwangMissingCap'),
+              })
+            }}
           </p>
 
           <section class="charts-grid">
-            <MetricChart title="CPU Utilization (%)" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
-            <MetricChart title="Memory Utilization (%)" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
-            <MetricChart title="Network Throughput (B/s)" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
-            <MetricChart title="Disk I/O" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
-            <MetricChart title="Disk Utilization (%)" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart :title="t('chartCpuTitle')" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart :title="t('chartMemTitle')" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart :title="t('chartNetTitle')" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
+            <MetricChart :title="t('chartDiskIoTitle', { range: metricRange })" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
+            <MetricChart :title="t('chartDiskTitle')" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart
               v-if="sanwangChart.timestamps.length"
-              title="三网延迟（机器 → 国内）"
+              :title="t('chartSanwangLatencyTitle')"
               :timestamps="sanwangChart.timestamps"
               :series="sanwangChart.latency"
               :format-value="fmtMs"
             />
             <MetricChart
               v-if="sanwangChart.timestamps.length"
-              title="三网丢包率（机器 → 国内）"
+              :title="t('chartSanwangLossTitle')"
               :timestamps="sanwangChart.timestamps"
               :series="sanwangChart.loss"
               :fixed-max="100"
@@ -939,8 +950,8 @@ onMounted(() => {
           </section>
 
           <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
-            <div class="eyebrow">PER-CORE CPU</div>
-            <h2>CPU Cores <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
+            <div class="eyebrow">{{ t('perCoreEyebrow') }}</div>
+            <h2>{{ t('cpuCoresHeading') }} <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
             <div class="cores-grid">
               <div v-for="(val, idx) in selectedNode.telemetry.cpu_cores" :key="idx" class="core-item">
                 <span>C{{ idx }}</span>
@@ -953,22 +964,27 @@ onMounted(() => {
           <section v-if="selectedNode.telemetry?.disks?.length" class="panel">
             <div class="panel-head">
               <div>
-                <div class="eyebrow">STORAGE MOUNTS (DEDUPLICATED)</div>
-                <h2>Mountpoints <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
+                <div class="eyebrow">{{ t('storageMountsEyebrow') }}</div>
+                <h2>{{ t('mountpointsHeading') }} <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
               </div>
               <small class="hint">
-                Disk I/O: R {{ rate(selectedNode.telemetry.disk_read_bps ?? 0) }} · W {{ rate(selectedNode.telemetry.disk_write_bps ?? 0) }}
+                {{
+                  t('diskIoSummary', {
+                    read: rate(selectedNode.telemetry.disk_read_bps ?? 0),
+                    write: rate(selectedNode.telemetry.disk_write_bps ?? 0),
+                  })
+                }}
               </small>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>MOUNT</th>
-                    <th>DEVICE</th>
-                    <th>FS</th>
-                    <th>USED / TOTAL</th>
-                    <th>USAGE</th>
+                    <th>{{ t('colMount') }}</th>
+                    <th>{{ t('colDevice') }}</th>
+                    <th>{{ t('colFs') }}</th>
+                    <th>{{ t('colUsedTotal') }}</th>
+                    <th>{{ t('colUsage') }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -987,21 +1003,28 @@ onMounted(() => {
           <section v-if="selectedNode.telemetry?.containers?.length" class="panel">
             <div class="panel-head">
               <div>
-                <div class="eyebrow">DOCKER CONTAINERS (READ-ONLY)</div>
-                <h2>Containers <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
+                <div class="eyebrow">{{ t('dockerEyebrow') }}</div>
+                <h2>{{ t('containersHeading') }} <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
               </div>
             </div>
             <div class="table-wrap">
               <table class="containers">
                 <thead>
-                  <tr><th>NAME</th><th>STATUS</th><th>CPU</th><th>MEMORY</th><th>ID</th></tr>
+                  <tr>
+                    <th>{{ t('colName') }}</th>
+                    <th>{{ t('colStatus') }}</th>
+                    <th>{{ t('colCpu') }}</th>
+                    <th>{{ t('colMemory') }}</th>
+                    <th>{{ t('colId') }}</th>
+                  </tr>
                 </thead>
                 <tbody>
                   <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
                     <td>{{ c.name }}</td>
-                    <td>{{ c.status }}</td>
+                    <td>{{ translateStatus(lang, c.status) }}</td>
                     <td>{{ c.cpu_percent.toFixed(1) }}%</td>
-                    <td>{{ c.mem_usage }}</td><td><code>{{ c.id }}</code></td>
+                    <td>{{ c.mem_usage }}</td>
+                    <td><code>{{ c.id }}</code></td>
                   </tr>
                 </tbody>
               </table>
@@ -1022,7 +1045,7 @@ onMounted(() => {
           <div class="summary-strip">
             <span class="summary-item">{{ t('currentlyOnline') }} <strong class="green">{{ onlineCount }}/{{ nodes.length }}</strong></span>
             <span class="summary-sep">·</span>
-            <span class="summary-item">平均 CPU <strong>{{ cpuAverage }}%</strong></span>
+            <span class="summary-item">{{ t('avgCpu') }} <strong>{{ cpuAverage }}%</strong></span>
             <span class="summary-sep">·</span>
             <span class="summary-item">{{ t('activeAlerts') }} <strong :class="alertSummary.firing_count ? 'red' : ''">{{ alertSummary.active_count }}</strong></span>
             <span class="summary-sep">·</span>
@@ -1032,7 +1055,7 @@ onMounted(() => {
           <section class="panel">
             <div class="panel-head">
               <div>
-                <div class="eyebrow">YOUR FLEET</div>
+                <div class="eyebrow">{{ t('yourFleet') }}</div>
                 <h2>{{ t('nodes') }} <span>{{ filteredNodes.length }} / {{ nodes.length }}</span></h2>
               </div>
               <div class="panel-actions">
@@ -1062,7 +1085,7 @@ onMounted(() => {
               </select>
             </div>
 
-            <div v-if="loading" class="empty">Loading…</div>
+            <div v-if="loading" class="empty">{{ t('loading') }}</div>
             <div v-else-if="!nodes.length" class="empty">
               <div class="empty-orbit">◉</div>
               <strong>{{ t('noNodes') }}</strong>
@@ -1074,14 +1097,14 @@ onMounted(() => {
               <article v-for="[region, list] in nodesByRegion" :key="region" class="region-card">
                 <div class="region-head">
                   <strong>{{ region }}</strong>
-                  <span>{{ list.filter(online).length }} / {{ list.length }} online</span>
+                  <span>{{ t('onlineSummary', { online: list.filter(online).length, total: list.length }) }}</span>
                 </div>
                 <div v-for="node in list" :key="node.id" class="region-node" @click="openNodeDetail(node)">
                   <div>
                     <span class="status" :class="online(node) ? 'is-online' : 'is-offline'"><i></i></span>
                     <b>{{ node.metadata.name || node.id }}</b>
                   </div>
-                  <small>{{ node.telemetry ? `CPU ${node.telemetry.cpu_percent.toFixed(0)}%` : '—' }}</small>
+                  <small>{{ node.telemetry ? t('cpuShort', { val: node.telemetry.cpu_percent.toFixed(0) }) : '—' }}</small>
                 </div>
               </article>
             </div>
@@ -1091,16 +1114,16 @@ onMounted(() => {
               <table>
                 <thead>
                   <tr>
-                    <th>{{ lang === 'zh' ? '节点' : 'NODE' }}</th>
-                    <th>{{ lang === 'zh' ? '状态' : 'STATUS' }}</th>
-                    <th>CPU</th>
-                    <th>{{ lang === 'zh' ? '内存' : 'MEMORY' }}</th>
-                    <th>{{ lang === 'zh' ? '磁盘' : 'STORAGE' }}</th>
-                    <th>{{ lang === 'zh' ? '负载' : 'LOAD' }}</th>
-                    <th>{{ lang === 'zh' ? '实时速率' : 'NETWORK' }}</th>
-                    <th>{{ lang === 'zh' ? '月流量' : 'TRAFFIC' }}</th>
-                    <th>{{ lang === 'zh' ? '到期 / 成本' : 'EXPIRY / COST' }}</th>
-                    <th>{{ lang === 'zh' ? '操作' : 'ACTIONS' }}</th>
+                    <th>{{ t('colNode') }}</th>
+                    <th>{{ t('colStatus') }}</th>
+                    <th>{{ t('colCpu') }}</th>
+                    <th>{{ t('colMemory') }}</th>
+                    <th>{{ t('colStorage') }}</th>
+                    <th>{{ t('colLoad') }}</th>
+                    <th>{{ t('colNetwork') }}</th>
+                    <th>{{ t('colTraffic') }}</th>
+                    <th>{{ t('colExpiryCost') }}</th>
+                    <th>{{ t('colActions') }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1109,14 +1132,14 @@ onMounted(() => {
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                         <small>
-                          {{ node.metadata.region || node.telemetry?.os_name || (lang === 'zh' ? '尚未上报' : 'No heartbeat yet') }} · {{ node.id }}
+                          {{ node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
                         </small>
                         <small v-if="node.telemetry?.sanwang?.available === false" class="red">
-                          三网不可用：{{ node.telemetry.sanwang.error || '缺 CAP_NET_RAW' }}
+                          {{ t('sanwangShortUnavailable', { reason: node.telemetry.sanwang.error || t('sanwangShortMissingCap') }) }}
                         </small>
                         <small v-else-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
-                          电信 {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · 联通 {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · 移动 {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
+                          {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
                         </small>
                       </span>
                     </td>
@@ -1170,15 +1193,11 @@ onMounted(() => {
                     <td>
                       <div v-if="daysUntilExpiry(node.metadata.expires_on) !== null">
                         <span :class="(daysUntilExpiry(node.metadata.expires_on) ?? 99) < 7 ? 'red' : ''">
-                          {{
-                            (daysUntilExpiry(node.metadata.expires_on) ?? 0) < 0
-                              ? t('expired')
-                              : `${daysUntilExpiry(node.metadata.expires_on)} ${t('daysLeft')}`
-                          }}
+                          {{ formatExpiry(lang, daysUntilExpiry(node.metadata.expires_on)) }}
                         </span>
                       </div>
                       <small v-if="monthlyCost(node.metadata) > 0">
-                        {{ node.metadata.currency || 'USD' }} {{ monthlyCost(node.metadata).toFixed(2) }}/mo
+                        {{ node.metadata.currency || 'USD' }} {{ monthlyCost(node.metadata).toFixed(2) }}{{ t('perMonth') }}
                       </small>
                       <template v-if="daysUntilExpiry(node.metadata.expires_on) === null && monthlyCost(node.metadata) <= 0">—</template>
                     </td>
@@ -1213,60 +1232,60 @@ onMounted(() => {
 
       <!-- SECURITY TAB -->
       <template v-else-if="tab === 'security'">
-<OtpPanel :request="request"/>
+        <OtpPanel :request="request" />
         <div class="page-head">
           <div>
-            <div class="eyebrow">ACCOUNT SECURITY <span>·</span> AUDIT</div>
-            <h1>Access &amp; <em>sessions.</em></h1>
-            <p>Rotate your administrator password, revoke active sessions, and inspect audit events.</p>
+            <div class="eyebrow">{{ t('securityEyebrow') }}</div>
+            <h1>{{ t('securityTitle1') }}<em>{{ t('securityTitle2') }}</em></h1>
+            <p>{{ t('securityDesc') }}</p>
           </div>
-          <button class="refresh" @click="loadSecurityData">↻ &nbsp; Refresh</button>
+          <button class="refresh" @click="loadSecurityData">↻ {{ t('refresh') }}</button>
         </div>
 
         <section class="panel panel-body">
-          <div class="eyebrow">ADMINISTRATOR PASSWORD</div>
-          <h2>Change password</h2>
+          <div class="eyebrow">{{ t('adminPwEyebrow') }}</div>
+          <h2>{{ t('changePwHeading') }}</h2>
           <form class="sec-form" @submit.prevent="submitPasswordChange">
             <div class="form-grid">
-              <label>Current password<input v-model="pwForm.current_password" type="password" autocomplete="current-password" required /></label>
-              <label>New password (12+ chars)<input v-model="pwForm.new_password" type="password" autocomplete="new-password" minlength="12" required /></label>
-              <label>Confirm new password<input v-model="pwForm.confirm_password" type="password" autocomplete="new-password" minlength="12" required /></label>
+              <label>{{ t('currentPwLabel') }}<input v-model="pwForm.current_password" type="password" autocomplete="current-password" required /></label>
+              <label>{{ t('newPwLabel') }}<input v-model="pwForm.new_password" type="password" autocomplete="new-password" minlength="12" required /></label>
+              <label>{{ t('confirmPwLabel') }}<input v-model="pwForm.confirm_password" type="password" autocomplete="new-password" minlength="12" required /></label>
             </div>
             <label class="check">
               <input v-model="pwForm.revoke_other_sessions" type="checkbox" />
-              Revoke all other active sessions after changing password
+              {{ t('revokeOtherSessionsLabel') }}
             </label>
-            <button class="add" :disabled="pwBusy">{{ pwBusy ? 'Updating…' : 'Update password' }}</button>
+            <button class="add" :disabled="pwBusy">{{ pwBusy ? t('updatingPw') : t('updatePwBtn') }}</button>
           </form>
         </section>
 
         <section class="panel">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">ACTIVE SESSIONS</div>
-              <h2>Sessions <span>{{ sessions.length }}</span></h2>
+              <div class="eyebrow">{{ t('sessionsEyebrow') }}</div>
+              <h2>{{ t('sessionsHeading') }} <span>{{ sessions.length }}</span></h2>
             </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>SESSION ID</th>
-                  <th>IP ADDRESS</th>
-                  <th>USER AGENT</th>
-                  <th>CREATED</th>
-                  <th>EXPIRES</th>
-                  <th>ACTION</th>
+                  <th>{{ t('colSessionId') }}</th>
+                  <th>{{ t('colIpAddress') }}</th>
+                  <th>{{ t('colUserAgent') }}</th>
+                  <th>{{ t('colCreated') }}</th>
+                  <th>{{ t('colExpires') }}</th>
+                  <th>{{ t('colActions') }}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="s in sessions" :key="s.id">
-                  <td>{{ s.id }} <span v-if="s.current" class="status is-online">Current</span></td>
+                  <td>{{ s.id }} <span v-if="s.current" class="status is-online">{{ t('currentSessionTag') }}</span></td>
                   <td>{{ s.ip_address || '—' }}</td>
                   <td class="ua-cell">{{ s.user_agent || '—' }}</td>
                   <td>{{ formatTime(s.created_at) }}</td>
                   <td>{{ formatTime(s.expires_at) }}</td>
-                  <td><button class="mini danger" @click="revokeSession(s)">Revoke</button></td>
+                  <td><button class="mini danger" @click="revokeSession(s)">{{ t('revoke') }}</button></td>
                 </tr>
               </tbody>
             </table>
@@ -1276,31 +1295,31 @@ onMounted(() => {
         <section class="panel">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">AUDIT TRAIL</div>
-              <h2>Recent events <span>{{ auditLogs.length }}</span></h2>
+              <div class="eyebrow">{{ t('auditEyebrow') }}</div>
+              <h2>{{ t('auditHeading') }} <span>{{ auditLogs.length }}</span></h2>
             </div>
           </div>
-          <div v-if="!auditLogs.length" class="empty"><strong>No audit events recorded yet.</strong></div>
+          <div v-if="!auditLogs.length" class="empty"><strong>{{ t('noAuditLogs') }}</strong></div>
           <div v-else class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>TIME</th>
-                  <th>ACTOR</th>
-                  <th>ACTION</th>
-                  <th>TARGET</th>
-                  <th>IP</th>
-                  <th>DETAIL</th>
+                  <th>{{ t('colTime') }}</th>
+                  <th>{{ t('colActor') }}</th>
+                  <th>{{ t('colAction') }}</th>
+                  <th>{{ t('colTarget') }}</th>
+                  <th>{{ t('colIpAddress') }}</th>
+                  <th>{{ t('colDetail') }}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="a in auditLogs" :key="a.id">
                   <td>{{ formatTime(a.created_at) }}</td>
-                  <td>{{ a.actor }}</td>
-                  <td><code>{{ a.action }}</code></td>
+                  <td>{{ a.actor === 'admin' ? t('auditAdminActor') : a.actor }}</td>
+                  <td :title="a.action">{{ translateAuditAction(lang, a.action) }}</td>
                   <td>{{ a.target || '—' }}</td>
                   <td>{{ a.ip_address || '—' }}</td>
-                  <td>{{ a.detail || '—' }}</td>
+                  <td>{{ translateAuditDetail(lang, a.detail) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -1312,36 +1331,40 @@ onMounted(() => {
       <template v-else-if="tab === 'backup'">
         <div class="page-head">
           <div>
-            <div class="eyebrow">PORTABILITY <span>·</span> RECOVERY</div>
-            <h1>Export &amp; <em>import.</em></h1>
-            <p>Back up nodes, metadata, and panel settings as JSON. Node bearer tokens are never exported in plaintext.</p>
+            <div class="eyebrow">{{ t('backupEyebrow') }}</div>
+            <h1>{{ t('backupTitle1') }}<em>{{ t('backupTitle2') }}</em></h1>
+            <p>{{ t('backupDesc') }}</p>
           </div>
         </div>
 
         <section class="panel panel-body">
-          <div class="eyebrow">EXPORT CONFIGURATION</div>
-          <h2>Download backup bundle</h2>
-          <p class="hint">Includes all registered nodes, metadata fields, and settings. Excludes password hashes, sessions, and node tokens.</p>
-          <button class="add" @click="exportBackup">Download JSON backup</button>
+          <div class="eyebrow">{{ t('exportEyebrow') }}</div>
+          <h2>{{ t('exportHeading') }}</h2>
+          <p class="hint">{{ t('exportHint') }}</p>
+          <button class="add" @click="exportBackup">{{ t('exportBtn') }}</button>
         </section>
 
         <section class="panel panel-body">
-          <div class="eyebrow">IMPORT CONFIGURATION</div>
-          <h2>Restore from JSON backup</h2>
-          <p class="hint">Newly imported nodes are created without active tokens. Rotate each newly imported node's token after import to re-enroll its agent.</p>
+          <div class="eyebrow">{{ t('importEyebrow') }}</div>
+          <h2>{{ t('importHeading') }}</h2>
+          <p class="hint">{{ t('importHint') }}</p>
           <div class="sec-form">
-            <label>Choose backup JSON file<input type="file" accept=".json,application/json" @change="handleFileUpload" /></label>
-            <label>Or paste backup JSON<textarea v-model="importJson" rows="8" placeholder='{"format_version": 1, ...}'></textarea></label>
-            <button class="add" :disabled="importBusy" @click="submitImport">{{ importBusy ? 'Importing…' : 'Import backup' }}</button>
+            <label>{{ t('importFileLabel') }}<input type="file" accept=".json,application/json" @change="handleFileUpload" /></label>
+            <label>{{ t('importPasteLabel') }}<textarea v-model="importJson" rows="8" placeholder='{"format_version": 1, ...}'></textarea></label>
+            <button class="add" :disabled="importBusy" @click="submitImport">{{ importBusy ? t('importing') : t('importBtn') }}</button>
           </div>
           <div v-if="importResult" class="import-summary">
             <p>
-              Imported <strong>{{ importResult.created_nodes }}</strong> new nodes, updated
-              <strong>{{ importResult.updated_nodes }}</strong> existing nodes, imported
-              <strong>{{ importResult.settings_imported }}</strong> settings.
+              {{
+                t('importSummaryText', {
+                  created: importResult.created_nodes,
+                  updated: importResult.updated_nodes,
+                  settings: importResult.settings_imported,
+                })
+              }}
             </p>
             <p v-if="importResult.nodes_needing_token_rotation.length" class="notice">
-              Rotate tokens for these nodes before starting their agents:
+              {{ t('importRotateNotice') }}
               <code>{{ importResult.nodes_needing_token_rotation.join(', ') }}</code>
             </p>
           </div>
@@ -1349,52 +1372,52 @@ onMounted(() => {
       </template>
 
       <footer class="footer">
-        <span>© 2026 NODVANTA v0.7.0</span>
-        <span>SECURE SESSION · API <b class="green">CONNECTED</b></span>
+        <span>{{ t('footerAdmin') }}</span>
+        <span>{{ t('footerSessionConnected') }}</span>
       </footer>
     </section>
 
     <!-- CREATE / EDIT NODE MODAL -->
     <div v-if="creating" class="modal-backdrop" @click.self="creating = false">
       <form class="modal" @submit.prevent="createNode">
-        <button type="button" class="close" @click="creating = false">×</button>
-        <div class="eyebrow">SECURE ENROLLMENT</div>
-        <h2>{{ editingId ? 'Edit node' : 'Add node' }}</h2>
-        <label>Node ID<input v-model="nodeId" :readonly="!!editingId" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" required placeholder="my-vps-01" /></label>
-        <label>Display name<input v-model="metadata.name" maxlength="120" required placeholder="Tokyo VPS" /></label>
+        <button type="button" class="close" :aria-label="t('close')" @click="creating = false">×</button>
+        <div class="eyebrow">{{ t('enrollmentEyebrow') }}</div>
+        <h2>{{ editingId ? t('editNodeTitle') : t('addNodeTitle') }}</h2>
+        <label>{{ t('fieldNodeId') }}<input v-model="nodeId" :readonly="!!editingId" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" required :placeholder="t('fieldNodeIdPh')" /></label>
+        <label>{{ t('fieldDisplayName') }}<input v-model="metadata.name" maxlength="120" required :placeholder="t('fieldDisplayNamePh')" /></label>
         <div class="form-grid">
-          <label>Group<input v-model="metadata.group_name" maxlength="120" /></label>
-          <label>Tags (comma-separated)<input v-model="tagsText" maxlength="512" /></label>
-          <label>Region<input v-model="metadata.region" maxlength="120" /></label>
-          <label>Provider<input v-model="metadata.provider" maxlength="120" /></label>
-          <label>Price<input v-model.number="metadata.price_amount" type="number" min="0" step="0.01" /></label>
-          <label>Currency<input v-model="metadata.currency" maxlength="8" /></label>
-          <label>Billing cycle<input v-model="metadata.billing_cycle" maxlength="32" /></label>
-          <label>Expiry date<input v-model="metadata.expires_on" type="date" /></label>
-          <label>Traffic quota (bytes)<input v-model.number="metadata.traffic_quota_bytes" type="number" min="0" /></label>
-          <label>Traffic reset day<input v-model.number="metadata.traffic_reset_day" type="number" min="1" max="31" /></label>
+          <label>{{ t('fieldGroup') }}<input v-model="metadata.group_name" maxlength="120" /></label>
+          <label>{{ t('fieldTags') }}<input v-model="tagsText" maxlength="512" /></label>
+          <label>{{ t('fieldRegion') }}<input v-model="metadata.region" maxlength="120" /></label>
+          <label>{{ t('fieldProvider') }}<input v-model="metadata.provider" maxlength="120" /></label>
+          <label>{{ t('fieldPrice') }}<input v-model.number="metadata.price_amount" type="number" min="0" step="0.01" /></label>
+          <label>{{ t('fieldCurrency') }}<input v-model="metadata.currency" maxlength="8" /></label>
+          <label>{{ t('fieldBillingCycle') }}<input v-model="metadata.billing_cycle" maxlength="32" /></label>
+          <label>{{ t('fieldExpiryDate') }}<input v-model="metadata.expires_on" type="date" /></label>
+          <label>{{ t('fieldTrafficQuota') }}<input v-model.number="metadata.traffic_quota_bytes" type="number" min="0" /></label>
+          <label>{{ t('fieldTrafficResetDay') }}<input v-model.number="metadata.traffic_reset_day" type="number" min="1" max="31" /></label>
         </div>
-        <label>Notes<textarea v-model="metadata.notes" maxlength="2000"></textarea></label>
-        <label class="check"><input v-model="metadata.public" type="checkbox" /> Publicly display this node on /status</label>
-        <button class="primary">{{ editingId ? 'Save changes' : 'Create and show token once' }}</button>
+        <label>{{ t('fieldNotes') }}<textarea v-model="metadata.notes" maxlength="2000"></textarea></label>
+        <label class="check"><input v-model="metadata.public" type="checkbox" /> {{ t('fieldPublicToggle') }}</label>
+        <button class="primary">{{ editingId ? t('saveChanges') : t('createShowToken') }}</button>
       </form>
     </div>
 
     <!-- ONE-TIME TOKEN & PRODUCTION INSTALL COMMAND MODAL -->
     <div v-if="createdToken" class="modal-backdrop" @click.self="createdToken = ''">
       <section class="modal token-modal">
-        <button class="close" @click="createdToken = ''">×</button>
-        <div class="eyebrow">COPY NOW · SHOWN ONCE</div>
-        <h2>Node token &amp; agent install</h2>
-        <p>This bearer credential authenticates heartbeats. The server only stores a hash. If lost, rotate it.</p>
+        <button class="close" :aria-label="t('close')" @click="createdToken = ''">×</button>
+        <div class="eyebrow">{{ t('tokenEyebrow') }}</div>
+        <h2>{{ t('tokenModalTitle') }}</h2>
+        <p>{{ t('tokenModalDesc') }}</p>
         <pre>{{ createdToken }}</pre>
-        <button class="primary" @click="copyText(createdToken)">Copy token</button>
-        <p>Linux systemd one-line installer (downloads Release binary &amp; verifies SHA256):</p>
+        <button class="primary" @click="copyText(createdToken)">{{ t('copyToken') }}</button>
+        <p>{{ t('tokenInstallScriptDesc') }}</p>
         <pre>{{ installScriptCommand }}</pre>
-        <button class="primary" @click="copyText(installScriptCommand)">Copy install command</button>
-        <p>Or run an already-installed binary directly:</p>
+        <button class="primary" @click="copyText(installScriptCommand)">{{ t('copyInstallCmd') }}</button>
+        <p>{{ t('tokenBinaryCmdDesc') }}</p>
         <pre>{{ binaryRunCommand }}</pre>
-        <button class="primary" @click="copyText(binaryRunCommand)">Copy binary command</button>
+        <button class="primary" @click="copyText(binaryRunCommand)">{{ t('copyBinaryCmd') }}</button>
       </section>
     </div>
   </main>

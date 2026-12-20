@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "nodvanta-agent"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "nodvanta-common"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "nodvanta-server"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "argon2",
