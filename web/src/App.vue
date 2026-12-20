@@ -1,7 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import MetricChart from './components/MetricChart.vue'
 
 type Tab = 'nodes' | 'security' | 'backup'
+type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
+type DiskMount = {
+  mount_point: string
+  device: string
+  fs_type: string
+  total_bytes: number
+  used_bytes: number
+}
+type MonthlyTraffic = {
+  period_start: string
+  rx_bytes: number
+  tx_bytes: number
+  total_bytes: number
+}
 type Meta = {
   name: string
   group_name: string
@@ -28,8 +43,47 @@ type Telemetry = {
   network_rx_bytes: number
   network_tx_bytes: number
   uptime_seconds: number
+  cpu_cores?: number[]
+  load_avg?: [number, number, number] | null
+  swap_total_bytes?: number
+  swap_used_bytes?: number
+  disks?: DiskMount[]
+  network_rx_bps?: number
+  network_tx_bps?: number
+  disk_read_bps?: number
+  disk_write_bps?: number
+  process_count?: number
+  temperature_celsius?: number | null
+  ipv4?: string | null
+  ipv6?: string | null
+  kernel_version?: string
+  arch?: string
+  agent_version?: string
 }
-type Node = { id: string; metadata: Meta; telemetry: null | Telemetry; last_seen: string | null }
+type Node = {
+  id: string
+  metadata: Meta
+  telemetry: null | Telemetry
+  last_seen: string | null
+  monthly_traffic?: MonthlyTraffic | null
+}
+type MetricPoint = {
+  ts: number
+  cpu_percent: number
+  cpu_max: number
+  mem_used_bytes: number
+  mem_total_bytes: number
+  disk_used_bytes: number
+  disk_total_bytes: number
+  net_rx_bps: number
+  net_tx_bps: number
+}
+type MetricsSeries = {
+  node_id: string
+  range: string
+  bucket_seconds: number
+  points: MetricPoint[]
+}
 type SessionInfo = {
   id: string
   created_at: string
@@ -97,6 +151,76 @@ const pwBusy = ref(false)
 const importJson = ref('')
 const importBusy = ref(false)
 const importResult = ref<ImportResult | null>(null)
+
+// Node detail & charts state
+const selectedNodeId = ref<string | null>(null)
+const metricRange = ref<TimeRange>('1h')
+const metricsSeries = ref<MetricsSeries | null>(null)
+const metricsLoading = ref(false)
+
+const selectedNode = computed(() => nodes.value.find(n => n.id === selectedNodeId.value) ?? null)
+const chartTimestamps = computed(() => metricsSeries.value?.points.map(p => p.ts) ?? [])
+const cpuChartSeries = computed(() => [
+  { label: 'CPU', color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.cpu_percent) ?? [] },
+])
+const memChartSeries = computed(() => [
+  {
+    label: 'RAM',
+    color: '#6bb8ff',
+    values:
+      metricsSeries.value?.points.map(p =>
+        p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : 0,
+      ) ?? [],
+  },
+])
+const diskChartSeries = computed(() => [
+  {
+    label: 'Disk',
+    color: '#f2b880',
+    values:
+      metricsSeries.value?.points.map(p =>
+        p.disk_total_bytes > 0 ? (p.disk_used_bytes / p.disk_total_bytes) * 100 : 0,
+      ) ?? [],
+  },
+])
+const netChartSeries = computed(() => [
+  { label: 'RX', color: '#83e5c0', values: metricsSeries.value?.points.map(p => p.net_rx_bps) ?? [] },
+  { label: 'TX', color: '#c49bff', values: metricsSeries.value?.points.map(p => p.net_tx_bps) ?? [] },
+])
+
+const rate = (bps: number) => `${bytes(bps)}/s`
+const pct = (v: number) => `${v.toFixed(1)}%`
+const trafficPercent = (node: Node) => {
+  const quota = node.metadata.traffic_quota_bytes
+  const used = node.monthly_traffic?.total_bytes ?? 0
+  if (!quota || quota <= 0) return null
+  return Math.min(100, (used / quota) * 100)
+}
+
+async function openNodeDetail(node: Node) {
+  selectedNodeId.value = node.id
+  await loadNodeMetrics()
+}
+
+async function loadNodeMetrics() {
+  if (!selectedNodeId.value || !loggedIn.value) return
+  metricsLoading.value = true
+  try {
+    const r = await request(
+      `/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/metrics?range=${metricRange.value}`,
+    )
+    metricsSeries.value = (await r.json()) as MetricsSeries
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Failed to load metrics history'
+  } finally {
+    metricsLoading.value = false
+  }
+}
+
+function setMetricRange(range: TimeRange) {
+  metricRange.value = range
+  void loadNodeMetrics()
+}
 
 const online = (node: Node) => !!node.last_seen && now.value - Date.parse(node.last_seen) < 90_000
 const onlineCount = computed(() => nodes.value.filter(online).length)
@@ -197,6 +321,8 @@ async function refresh() {
     nodes.value = (await r.json()) as Node[]
     if (tab.value === 'security') {
       await loadSecurityData()
+    } else if (tab.value === 'nodes' && selectedNodeId.value) {
+      await loadNodeMetrics()
     }
     error.value = ''
   } catch (e) {
@@ -221,6 +347,9 @@ async function loadSecurityData() {
 
 function switchTab(next: Tab) {
   tab.value = next
+  if (next !== 'nodes') {
+    selectedNodeId.value = null
+  }
   error.value = ''
   statusMsg.value = ''
   if (next === 'security') {
@@ -466,95 +595,235 @@ onMounted(() => {
 
       <!-- NODES TAB -->
       <template v-if="tab === 'nodes'">
-        <div class="page-head">
-          <div>
-            <div class="eyebrow">SYSTEM OVERVIEW <span>·</span> LIVE</div>
-            <h1>Your infrastructure, <em>in focus.</em></h1>
-            <p>Securely manage registered probes and current health.</p>
-          </div>
-          <button class="refresh" @click="refresh">↻ &nbsp; Refresh</button>
-        </div>
-
-        <div class="stats">
-          <article class="stat-card">
-            <span>REGISTERED NODES</span>
-            <strong>{{ nodes.length.toString().padStart(2, '0') }}</strong>
-            <small>Registered with this panel</small>
-          </article>
-          <article class="stat-card">
-            <span>CURRENTLY ONLINE</span>
-            <strong class="green">{{ onlineCount.toString().padStart(2, '0') }}</strong>
-            <small>Heartbeat in last 90 seconds</small>
-          </article>
-          <article class="stat-card">
-            <span>ACTIVE ALERTS</span>
-            <strong>—</strong>
-            <small>Alert rules are not implemented</small>
-          </article>
-          <article class="stat-card">
-            <span>AVG. CPU LOAD</span>
-            <strong>{{ cpuAverage }}<small class="unit">%</small></strong>
-            <small>Online nodes only</small>
-          </article>
-        </div>
-
-        <section class="panel">
-          <div class="panel-head">
+        <!-- NODE DETAIL VIEW -->
+        <template v-if="selectedNode">
+          <div class="page-head">
             <div>
-              <div class="eyebrow">YOUR FLEET</div>
-              <h2>Nodes <span>{{ nodes.length }}</span></h2>
+              <button type="button" class="text-button back-btn" @click="selectedNodeId = null">← Back to Fleet</button>
+              <div class="eyebrow">NODE TELEMETRY <span>·</span> {{ selectedNode.id }}</div>
+              <h1>{{ selectedNode.metadata.name || selectedNode.telemetry?.hostname || selectedNode.id }}</h1>
+              <p>
+                {{ selectedNode.telemetry?.os_name || 'No telemetry yet' }}
+                <template v-if="selectedNode.telemetry?.kernel_version"> · Kernel {{ selectedNode.telemetry.kernel_version }}</template>
+                <template v-if="selectedNode.telemetry?.arch"> ({{ selectedNode.telemetry.arch }})</template>
+                <template v-if="selectedNode.telemetry?.agent_version"> · Agent v{{ selectedNode.telemetry.agent_version }}</template>
+              </p>
             </div>
-            <button class="add" @click="creating = true">＋ Add node</button>
+            <div class="range-bar">
+              <button
+                v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)"
+                :key="r"
+                type="button"
+                class="nav-pill"
+                :class="{ active: metricRange === r }"
+                @click="setMetricRange(r)"
+              >
+                {{ r }}
+              </button>
+              <button type="button" class="refresh" @click="refresh">↻</button>
+            </div>
           </div>
-          <div v-if="loading" class="empty">Loading…</div>
-          <div v-else-if="!nodes.length" class="empty">
-            <div class="empty-orbit">◉</div>
-            <strong>No probes registered.</strong>
-            <span>Add a node to generate its one-time authentication token.</span>
+
+          <div class="detail-meta-grid">
+            <article class="stat-card">
+              <span>STATUS &amp; UPTIME</span>
+              <strong :class="online(selectedNode) ? 'green' : ''">{{ online(selectedNode) ? 'Online' : selectedNode.last_seen ? 'Offline' : 'Pending' }}</strong>
+              <small>
+                {{ selectedNode.telemetry ? `${Math.floor(selectedNode.telemetry.uptime_seconds / 86400)}d ${Math.floor((selectedNode.telemetry.uptime_seconds % 86400) / 3600)}h` : '—' }}
+                · {{ age(selectedNode.last_seen) }}
+              </small>
+            </article>
+            <article class="stat-card">
+              <span>LOAD &amp; PROCESSES</span>
+              <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : 'Unknown' }}</strong>
+              <small>
+                Processes: {{ selectedNode.telemetry?.process_count ?? '—' }} ·
+                Temp: {{ selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : 'Unknown' }}
+              </small>
+            </article>
+            <article class="stat-card">
+              <span>NETWORK &amp; IP</span>
+              <strong>{{ selectedNode.telemetry ? `↓ ${rate(selectedNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
+              <small>
+                ↑ {{ selectedNode.telemetry ? rate(selectedNode.telemetry.network_tx_bps ?? 0) : '—' }} ·
+                IPv4: {{ selectedNode.telemetry?.ipv4 || 'Unknown' }}
+                <template v-if="selectedNode.telemetry?.ipv6"> · IPv6: {{ selectedNode.telemetry.ipv6 }}</template>
+              </small>
+            </article>
+            <article class="stat-card">
+              <span>MONTHLY TRAFFIC &amp; SWAP</span>
+              <strong>{{ selectedNode.monthly_traffic ? bytes(selectedNode.monthly_traffic.total_bytes) : '0 B' }}</strong>
+              <small>
+                <template v-if="selectedNode.metadata.traffic_quota_bytes">
+                  Quota: {{ bytes(selectedNode.metadata.traffic_quota_bytes) }} ({{ trafficPercent(selectedNode)?.toFixed(1) }}%)
+                </template>
+                <template v-else>No quota configured</template>
+                · Swap: {{ selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }}
+              </small>
+            </article>
           </div>
-          <div v-else class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>NODE</th>
-                  <th>STATUS</th>
-                  <th>CPU</th>
-                  <th>MEMORY</th>
-                  <th>STORAGE</th>
-                  <th>UPTIME</th>
-                  <th>LAST SEEN</th>
-                  <th>ACTIONS</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="node in nodes" :key="node.id">
-                  <td>
-                    <b class="node-avatar">{{ (node.telemetry?.hostname || node.id).slice(0, 1).toUpperCase() }}</b>
-                    <span class="node-name">
-                      {{ node.metadata.name || node.telemetry?.hostname || node.id }}
-                      <small>{{ node.metadata.region || node.telemetry?.os_name || 'No heartbeat yet' }} · {{ node.id }}</small>
-                    </span>
-                  </td>
-                  <td>
-                    <span class="status" :class="online(node) ? 'is-online' : 'is-offline'">
-                      <i></i>{{ online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending' }}
-                    </span>
-                  </td>
-                  <td>{{ node.telemetry ? `${node.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</td>
-                  <td>{{ node.telemetry ? `${bytes(node.telemetry.memory_used_bytes)} / ${bytes(node.telemetry.memory_total_bytes)}` : '—' }}</td>
-                  <td>{{ node.telemetry ? `${bytes(node.telemetry.disk_used_bytes)} / ${bytes(node.telemetry.disk_total_bytes)}` : '—' }}</td>
-                  <td>{{ node.telemetry ? `${Math.floor(node.telemetry.uptime_seconds / 86400)}d ${Math.floor((node.telemetry.uptime_seconds % 86400) / 3600)}h` : '—' }}</td>
-                  <td>{{ age(node.last_seen) }}</td>
-                  <td>
-                    <button class="mini" @click="editNode(node)">Edit</button>
-                    <button class="mini" @click="rotate(node)">Rotate token</button>
-                    <button class="mini danger" @click="removeNode(node)">Delete</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+
+          <section class="charts-grid">
+            <MetricChart title="CPU Utilization (%)" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart title="Memory Utilization (%)" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart title="Network Throughput (B/s)" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
+            <MetricChart title="Disk Utilization (%)" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
+          </section>
+
+          <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
+            <div class="eyebrow">PER-CORE CPU</div>
+            <h2>CPU Cores <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
+            <div class="cores-grid">
+              <div v-for="(val, idx) in selectedNode.telemetry.cpu_cores" :key="idx" class="core-item">
+                <span>C{{ idx }}</span>
+                <div class="bar-track"><div class="bar-fill" :style="{ width: `${Math.min(100, val)}%` }"></div></div>
+                <b>{{ val.toFixed(0) }}%</b>
+              </div>
+            </div>
+          </section>
+
+          <section v-if="selectedNode.telemetry?.disks?.length" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">STORAGE MOUNTS (DEDUPLICATED)</div>
+                <h2>Mountpoints <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
+              </div>
+              <small class="hint">
+                Disk I/O: R {{ rate(selectedNode.telemetry.disk_read_bps ?? 0) }} · W {{ rate(selectedNode.telemetry.disk_write_bps ?? 0) }}
+              </small>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>MOUNT</th>
+                    <th>DEVICE</th>
+                    <th>FS</th>
+                    <th>USED / TOTAL</th>
+                    <th>USAGE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="d in selectedNode.telemetry.disks" :key="d.mount_point">
+                    <td>{{ d.mount_point }}</td>
+                    <td>{{ d.device || '—' }}</td>
+                    <td>{{ d.fs_type || '—' }}</td>
+                    <td>{{ bytes(d.used_bytes) }} / {{ bytes(d.total_bytes) }}</td>
+                    <td>{{ d.total_bytes ? `${((d.used_bytes / d.total_bytes) * 100).toFixed(1)}%` : '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </template>
+
+        <!-- FLEET LIST VIEW -->
+        <template v-else>
+          <div class="page-head">
+            <div>
+              <div class="eyebrow">SYSTEM OVERVIEW <span>·</span> LIVE</div>
+              <h1>Your infrastructure, <em>in focus.</em></h1>
+              <p>Securely manage registered probes and current health.</p>
+            </div>
+            <button class="refresh" @click="refresh">↻ &nbsp; Refresh</button>
           </div>
-        </section>
+
+          <div class="stats">
+            <article class="stat-card">
+              <span>REGISTERED NODES</span>
+              <strong>{{ nodes.length.toString().padStart(2, '0') }}</strong>
+              <small>Registered with this panel</small>
+            </article>
+            <article class="stat-card">
+              <span>CURRENTLY ONLINE</span>
+              <strong class="green">{{ onlineCount.toString().padStart(2, '0') }}</strong>
+              <small>Heartbeat in last 90 seconds</small>
+            </article>
+            <article class="stat-card">
+              <span>ACTIVE ALERTS</span>
+              <strong>—</strong>
+              <small>Alert rules are not implemented</small>
+            </article>
+            <article class="stat-card">
+              <span>AVG. CPU LOAD</span>
+              <strong>{{ cpuAverage }}<small class="unit">%</small></strong>
+              <small>Online nodes only</small>
+            </article>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">YOUR FLEET</div>
+                <h2>Nodes <span>{{ nodes.length }}</span></h2>
+              </div>
+              <button class="add" @click="creating = true">＋ Add node</button>
+            </div>
+            <div v-if="loading" class="empty">Loading…</div>
+            <div v-else-if="!nodes.length" class="empty">
+              <div class="empty-orbit">◉</div>
+              <strong>No probes registered.</strong>
+              <span>Add a node to generate its one-time authentication token.</span>
+            </div>
+            <div v-else class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>NODE</th>
+                    <th>STATUS</th>
+                    <th>CPU</th>
+                    <th>MEMORY</th>
+                    <th>STORAGE</th>
+                    <th>NETWORK RATE</th>
+                    <th>MONTHLY TRAFFIC</th>
+                    <th>LAST SEEN</th>
+                    <th>ACTIONS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="node in nodes" :key="node.id">
+                    <td class="clickable-cell" @click="openNodeDetail(node)">
+                      <b class="node-avatar">{{ (node.telemetry?.hostname || node.id).slice(0, 1).toUpperCase() }}</b>
+                      <span class="node-name">
+                        {{ node.metadata.name || node.telemetry?.hostname || node.id }}
+                        <small>{{ node.metadata.region || node.telemetry?.os_name || 'No heartbeat yet' }} · {{ node.id }}</small>
+                      </span>
+                    </td>
+                    <td>
+                      <span class="status" :class="online(node) ? 'is-online' : 'is-offline'">
+                        <i></i>{{ online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending' }}
+                      </span>
+                    </td>
+                    <td>{{ node.telemetry ? `${node.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</td>
+                    <td>{{ node.telemetry ? `${bytes(node.telemetry.memory_used_bytes)} / ${bytes(node.telemetry.memory_total_bytes)}` : '—' }}</td>
+                    <td>{{ node.telemetry ? `${bytes(node.telemetry.disk_used_bytes)} / ${bytes(node.telemetry.disk_total_bytes)}` : '—' }}</td>
+                    <td>
+                      <template v-if="node.telemetry">
+                        ↓ {{ rate(node.telemetry.network_rx_bps ?? 0) }}<br />
+                        <small>↑ {{ rate(node.telemetry.network_tx_bps ?? 0) }}</small>
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                    <td>
+                      <div>{{ node.monthly_traffic ? bytes(node.monthly_traffic.total_bytes) : '0 B' }}</div>
+                      <template v-if="node.metadata.traffic_quota_bytes">
+                        <div class="quota-bar"><div class="quota-fill" :style="{ width: `${trafficPercent(node) ?? 0}%` }"></div></div>
+                        <small>/ {{ bytes(node.metadata.traffic_quota_bytes) }} ({{ trafficPercent(node)?.toFixed(0) }}%)</small>
+                      </template>
+                    </td>
+                    <td>{{ age(node.last_seen) }}</td>
+                    <td>
+                      <button class="mini" @click="openNodeDetail(node)">Details</button>
+                      <button class="mini" @click="editNode(node)">Edit</button>
+                      <button class="mini" @click="rotate(node)">Rotate</button>
+                      <button class="mini danger" @click="removeNode(node)">Delete</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </template>
       </template>
 
       <!-- SECURITY TAB -->

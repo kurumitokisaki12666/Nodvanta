@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 - 2026-12-20
+- P1.1: Extend agent telemetry with per-core CPU, load average, swap, deduplicated per-mountpoint disks (skipping bind mounts and pseudo filesystems), real-time network RX/TX rates, Linux `/proc/diskstats` disk I/O rates, process count, temperature (shown as Unknown when unavailable), IPv4/IPv6, kernel version, architecture, and agent version.
+- P1.1: Optimize agent footprint by removing per-cycle `System::refresh_all()` in favor of targeted CPU/memory/disk/network refreshes and lightweight `/proc` process counting.
+- P1.1: Add time-series metrics history storage (`0004_metrics_history.sql`) with incremental tiered rollups (1m / 5m / 1h), configurable retention with periodic background cleanup, and billing-cycle monthly traffic accounting by `traffic_reset_day`.
+- P1.1: Add node detail view with responsive SVG history charts (CPU, Memory, Network RX/TX, Disk) across selectable ranges (`1h`, `6h`, `24h`, `7d`, `30d`), per-core bars, mountpoint table, and live network rate + monthly traffic/quota progress in the fleet list.
+
 ## 0.1.0 - 2026-12-20
 - P0 complete: Add GitHub Actions CI (`web` typecheck/build, `cargo fmt`, `clippy -D warnings`, `cargo test`, `shellcheck`, Docker image build + container health check) and Release workflow for static linux `amd64`/`arm64` musl binaries (`nodvanta-server` + `nodvanta-agent`) with `SHA256SUMS.txt`.
 - P0 complete: Add production Linux one-line install scripts (`scripts/install-server.sh`, `scripts/install-agent.sh`) with SHA256 verification and hardened systemd units (`deploy/nodvanta-agent.service`); replace `cargo run` in the UI enrollment modal with production install script and binary commands.
