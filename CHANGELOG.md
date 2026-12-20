@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 - 2026-12-21
+- Per-Node Independent IPv4/IPv6 Three-Carrier Toggle (`单节点独立三网协议栈切换`):
+  - Add compact inline `v4 | v6` segmented toggle inside each node's three-carrier block on both `/status` and Admin fleet table (`web/src/sanwangPref.ts`), switching only that node's readings and expanded 24h latency/loss charts without full-page re-fetch.
+  - Keep top `全部 IPv4` / `全部 IPv6` buttons as batch overrides; persist per-node selections in `localStorage` (`nodvanta_sw_ver_by_node`); disable `v6` button (or show `—`) on nodes without IPv6 data without fabricating 100% loss.
+  - Preserve mobile 390px >=2 nodes above the fold and `prefers-reduced-motion`-safe 160–210ms transitions.
+- Verified Regional Three-Carrier Target Presets & Status Quick Search:
+  - Add RIPEstat + ICMP/ICMPv6 verified regional target presets (Shanghai / Guangdong / Chongqing / Beijing / Jiangsu / Henan) and one-click regional bundle selector in Admin `服务检测` while retaining full custom target editing.
+  - Add `/` keyboard-shortcut quick filter input on `/status` (inspired by Komari / Nezha v1 / Beszel).
+- Version Unification: Align version to `1.0.2` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.1 - 2026-12-21
 - Full IPv6 Support (`IPv6 全面支持`):
   - **Dual-Stack Server & IPv6-Only Agent Connectivity**: `nodvanta-server` enables dual-stack (`IPV6_V6ONLY = false`) when `NODVANTA_BIND=[::]:8080` is configured (default `127.0.0.1:8080` unchanged); `install-agent.sh` validates bracketed IPv6 server URLs (`https://[2001:db8::1]:8443`), passes `curl -g` (globoff), and supports `NODVANTA_GITHUB_PROXY` for IPv6-only hosts reaching GitHub Releases.

@@ -94,6 +94,41 @@ const probeSettings = ref({
   loss_danger_percent: '10',
 })
 
+function applyCarrierBundle(e: Event) {
+  const val = (e.target as HTMLSelectElement).value
+  if (val === 'default') {
+    probeSettings.value.sanwang_ct_target = '202.96.209.5'
+    probeSettings.value.sanwang_cu_target = '221.5.203.98'
+    probeSettings.value.sanwang_cm_target = '211.136.112.50'
+  } else if (val === 'south') {
+    probeSettings.value.sanwang_ct_target = '202.96.128.86'
+    probeSettings.value.sanwang_cu_target = '210.21.196.6'
+    probeSettings.value.sanwang_cm_target = '211.136.192.6'
+  } else if (val === 'v6_default') {
+    probeSettings.value.sanwang_ct_v6_target = '240e:1f:1::1'
+    probeSettings.value.sanwang_cu_v6_target = '2408:8663::2'
+    probeSettings.value.sanwang_cm_v6_target = '2409:8088::a'
+  } else if (val === 'v6_east') {
+    probeSettings.value.sanwang_ct_v6_target = '240e:5a::6666'
+    probeSettings.value.sanwang_cu_v6_target = '2408:8663::2'
+    probeSettings.value.sanwang_cm_v6_target = '2409:8088::b'
+  }
+}
+
+function pickCarrierPreset(
+  field:
+    | 'sanwang_ct_target'
+    | 'sanwang_cu_target'
+    | 'sanwang_cm_target'
+    | 'sanwang_ct_v6_target'
+    | 'sanwang_cu_v6_target'
+    | 'sanwang_cm_v6_target',
+  e: Event,
+) {
+  const val = (e.target as HTMLSelectElement).value
+  if (val) probeSettings.value[field] = val
+}
+
 const historyTimestamps = computed(() => history.value.map((p) => p.ts))
 const latencySeries = computed(() => [
   { label: t('checkLatencySeries'), color: '#83e5c0', values: history.value.map((p) => p.latency_ms) },
@@ -373,12 +408,70 @@ onMounted(() => {
             <option value="tcp">{{ t('probeModeTcp') }}</option>
           </select>
         </label>
-        <label>{{ t('targetCtLabel') }}<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" /></label>
-        <label>{{ t('targetCuLabel') }}<input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" /></label>
-        <label>{{ t('targetCmLabel') }}<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" /></label>
-        <label>{{ t('targetCtV6Label') }}<input v-model="probeSettings.sanwang_ct_v6_target" placeholder="240e:1f:1::1" /></label>
-        <label>{{ t('targetCuV6Label') }}<input v-model="probeSettings.sanwang_cu_v6_target" placeholder="2408:8663::2" /></label>
-        <label>{{ t('targetCmV6Label') }}<input v-model="probeSettings.sanwang_cm_v6_target" placeholder="2409:8088::a" /></label>
+        <label>
+          {{ t('sanwangPresetBundle') }}
+          <select value="" @change="applyCarrierBundle">
+            <option value="">{{ t('sanwangPresetSelect') }}</option>
+            <option value="default">{{ t('sanwangBundleDefault') }}</option>
+            <option value="south">{{ t('sanwangBundleSouth') }}</option>
+            <option value="v6_default">{{ t('sanwangBundleV6South') }}</option>
+            <option value="v6_east">{{ t('sanwangBundleV6East') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCtLabel') }}
+          <input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" />
+          <select :value="['202.96.209.5', '202.96.128.86'].includes(probeSettings.sanwang_ct_target) ? probeSettings.sanwang_ct_target : ''" @change="pickCarrierPreset('sanwang_ct_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="202.96.209.5">{{ t('presetCtSh') }}</option>
+            <option value="202.96.128.86">{{ t('presetCtGd') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCuLabel') }}
+          <input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" />
+          <select :value="['221.5.203.98', '210.21.196.6'].includes(probeSettings.sanwang_cu_target) ? probeSettings.sanwang_cu_target : ''" @change="pickCarrierPreset('sanwang_cu_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="221.5.203.98">{{ t('presetCuCq') }}</option>
+            <option value="210.21.196.6">{{ t('presetCuGd') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCmLabel') }}
+          <input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" />
+          <select :value="['211.136.112.50', '211.136.192.6', '221.130.33.52'].includes(probeSettings.sanwang_cm_target) ? probeSettings.sanwang_cm_target : ''" @change="pickCarrierPreset('sanwang_cm_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="211.136.112.50">{{ t('presetCmSh') }}</option>
+            <option value="211.136.192.6">{{ t('presetCmGd') }}</option>
+            <option value="221.130.33.52">{{ t('presetCmBj') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCtV6Label') }}
+          <input v-model="probeSettings.sanwang_ct_v6_target" placeholder="240e:1f:1::1" />
+          <select :value="['240e:1f:1::1', '240e:5a::6666'].includes(probeSettings.sanwang_ct_v6_target) ? probeSettings.sanwang_ct_v6_target : ''" @change="pickCarrierPreset('sanwang_ct_v6_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="240e:1f:1::1">{{ t('presetCt6Gd') }}</option>
+            <option value="240e:5a::6666">{{ t('presetCt6Js') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCuV6Label') }}
+          <input v-model="probeSettings.sanwang_cu_v6_target" placeholder="2408:8663::2" />
+          <select :value="['2408:8663::2'].includes(probeSettings.sanwang_cu_v6_target) ? probeSettings.sanwang_cu_v6_target : ''" @change="pickCarrierPreset('sanwang_cu_v6_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="2408:8663::2">{{ t('presetCu6Cq') }}</option>
+          </select>
+        </label>
+        <label class="preset-stack">
+          {{ t('targetCmV6Label') }}
+          <input v-model="probeSettings.sanwang_cm_v6_target" placeholder="2409:8088::a" />
+          <select :value="['2409:8088::a', '2409:8088::b'].includes(probeSettings.sanwang_cm_v6_target) ? probeSettings.sanwang_cm_v6_target : ''" @change="pickCarrierPreset('sanwang_cm_v6_target', $event)">
+            <option value="">{{ t('sanwangPresetCustom') }}</option>
+            <option value="2409:8088::a">{{ t('presetCm6Ha') }}</option>
+            <option value="2409:8088::b">{{ t('presetCm6Ha2') }}</option>
+          </select>
+        </label>
         <label>{{ t('probeIntervalLabel') }}<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
         <label>{{ t('diskWarnLabel') }}<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
         <label>{{ t('diskDangerLabel') }}<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>

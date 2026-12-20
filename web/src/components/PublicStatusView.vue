@@ -12,6 +12,12 @@ import {
   type MessageKey,
 } from '../i18n'
 import { fmtMoney, formatCurrencyMap } from '../valuation'
+import {
+  getNodeSanwangVer,
+  setAllNodesSanwangVer,
+  setNodeSanwangVer,
+  type SanwangIpVer,
+} from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
 
 type PublicTraffic = {
@@ -270,7 +276,7 @@ const charts = computed(() =>
             { label: '↑', color: 'var(--accent)', values: points.map((p) => p.net_tx_bps) },
             { label: '↓', color: 'var(--text-secondary)', values: points.map((p) => p.net_rx_bps) },
           ],
-          carriers: buildSanwangChart(sanwangHistory.value[id]),
+          carriers: buildSanwangChart(sanwangHistory.value[id], getNodeSanwangVer(id)),
         },
       ]
     }),
@@ -279,7 +285,8 @@ const charts = computed(() =>
 const isZh = computed(() => props.lang === 'zh')
 
 const mapVisible = ref(false)
-const sanwangIpVer = ref<'v4' | 'v6'>('v4')
+const statusQuery = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
 const themeLabel = computed(() => translateThemeName(props.lang, props.theme))
 
 function stackBadge(stack?: string): string {
@@ -289,10 +296,39 @@ function stackBadge(stack?: string): string {
   return ''
 }
 
+function nodeHasV6(n: PublicNode): boolean {
+  const sw = n.sanwang
+  if (!sw) return false
+  return Boolean(sw.v6_available && (sw.ct_v6 || sw.cu_v6 || sw.cm_v6))
+}
+
+function nodeVer(n: PublicNode): SanwangIpVer {
+  return getNodeSanwangVer(n.id)
+}
+
+function switchNodeVer(n: PublicNode, ver: SanwangIpVer) {
+  setNodeSanwangVer(n.id, ver)
+}
+
+function switchAllNodesVer(ver: SanwangIpVer) {
+  const ids = (data.value?.nodes ?? []).map((n) => n.id)
+  setAllNodesSanwangVer(ids, ver)
+}
+
+const allNodesOnV6 = computed(() => {
+  const list = data.value?.nodes ?? []
+  return list.length > 0 && list.every((n) => getNodeSanwangVer(n.id) === 'v6')
+})
+
+const allNodesOnV4 = computed(() => {
+  const list = data.value?.nodes ?? []
+  return list.length > 0 && list.every((n) => getNodeSanwangVer(n.id) === 'v4')
+})
+
 function activeCarrier(n: PublicNode, key: 'ct' | 'cu' | 'cm'): PublicSanwangCarrier | null {
   const sw = n.sanwang
   if (!sw) return null
-  if (sanwangIpVer.value === 'v6') {
+  if (getNodeSanwangVer(n.id) === 'v6') {
     if (!sw.v6_available) return null
     return sw[`${key}_v6`] ?? null
   }
@@ -334,7 +370,16 @@ function anomalyClass(n: PublicNode): string {
 
 const sortedNodes = computed(() => {
   if (!data.value) return []
-  return [...data.value.nodes].sort((a, b) => {
+  const q = statusQuery.value.trim().toLowerCase()
+  const list = q
+    ? data.value.nodes.filter((n) =>
+        [n.name, n.id, n.region, n.provider ?? '', n.group_name]
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+    : data.value.nodes
+  return [...list].sort((a, b) => {
     const diff = anomalyRank(a) - anomalyRank(b)
     if (diff !== 0) return diff
     return a.name.localeCompare(b.name)
@@ -396,9 +441,9 @@ const activeSanwangMode = computed(() => {
   return (first || 'icmp').toUpperCase()
 })
 
-function buildSanwangChart(series: SanwangSeries | undefined) {
+function buildSanwangChart(series: SanwangSeries | undefined, ver: SanwangIpVer = 'v4') {
   if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
-  const useV6 = sanwangIpVer.value === 'v6'
+  const useV6 = ver === 'v6'
   const ctArr = useV6 ? (series.ct_v6 ?? []) : series.ct
   const cuArr = useV6 ? (series.cu_v6 ?? []) : series.cu
   const cmArr = useV6 ? (series.cm_v6 ?? []) : series.cm
@@ -523,14 +568,26 @@ async function load() {
   }
 }
 
+function onKeySlash(e: KeyboardEvent) {
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = (e.target as HTMLElement | null)?.tagName
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+      e.preventDefault()
+      searchInputRef.value?.focus()
+    }
+  }
+}
+
 let refreshTimer: number
 let clockTimer: number
 onMounted(() => {
   void load()
+  window.addEventListener('keydown', onKeySlash)
   refreshTimer = window.setInterval(load, 30000)
   clockTimer = window.setInterval(() => (clock.value = Date.now()), 1000)
 })
 onUnmounted(() => {
+  window.removeEventListener('keydown', onKeySlash)
   clearInterval(refreshTimer)
   clearInterval(clockTimer)
 })
@@ -594,10 +651,17 @@ onUnmounted(() => {
         <section class="fleet">
           <div class="fleet-head">
             <h2>{{ t('statusNodesHeading') }}</h2>
-            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }} · {{ sanwangIpVer === 'v6' ? 'IPv6' : 'IPv4' }}</span>
+            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }}</span>
+            <input
+              ref="searchInputRef"
+              v-model="statusQuery"
+              class="status-search"
+              type="search"
+              :placeholder="t('statusSearchPh')"
+            />
             <nav>
-              <button :aria-pressed="sanwangIpVer === 'v4'" @click="sanwangIpVer = 'v4'">{{ t('labelIpv4') }}</button>
-              <button :aria-pressed="sanwangIpVer === 'v6'" @click="sanwangIpVer = 'v6'">{{ t('labelIpv6') }}</button>
+              <button :aria-pressed="allNodesOnV4" @click="switchAllNodesVer('v4')">{{ t('swAllV4Btn') }}</button>
+              <button :aria-pressed="allNodesOnV6" @click="switchAllNodesVer('v6')">{{ t('swAllV6Btn') }}</button>
               <button :aria-pressed="!mapVisible" @click="mapVisible = false">{{ t('statusListBtn') }}</button>
               <button :aria-pressed="mapVisible" @click="mapVisible = true">{{ t('statusMapBtn') }}</button>
             </nav>
@@ -608,11 +672,15 @@ onUnmounted(() => {
           </div>
           <RegionMap v-if="mapVisible" :nodes="sortedNodes" :zh="isZh" :warning="thresholds.disk_warn_percent" />
           <article v-show="!mapVisible" v-for="n in sortedNodes" :key="n.id" :class="anomalyClass(n)">
-            <button
+            <div
               class="node-line"
+              role="button"
+              tabindex="0"
               :aria-expanded="expandedIds.has(n.id)"
               :aria-controls="'details-' + n.id"
               @click="toggleExpand(n.id)"
+              @keydown.enter.self="toggleExpand(n.id)"
+              @keydown.space.self.prevent="toggleExpand(n.id)"
             >
               <span class="identity">
                 <strong
@@ -662,10 +730,28 @@ onUnmounted(() => {
                 >
               </span>
               <span class="carriers">
-                <span v-for="key in carriers" :key="key">
+                <span class="sw-seg" role="group" :aria-label="t('swSwitchAria', { name: n.name })" @click.stop>
+                  <button
+                    type="button"
+                    :class="{ active: nodeVer(n) === 'v4' }"
+                    @click.stop="switchNodeVer(n, 'v4')"
+                  >
+                    {{ t('swShortV4') }}
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: nodeVer(n) === 'v6' }"
+                    :disabled="!nodeHasV6(n)"
+                    :title="nodeHasV6(n) ? t('labelIpv6') : t('swNoIpv6Tip')"
+                    @click.stop="switchNodeVer(n, 'v6')"
+                  >
+                    {{ t('swShortV6') }}
+                  </button>
+                </span>
+                <span v-for="key in carriers" :key="key + '-' + nodeVer(n)">
                   <small>{{ carrierName(key) }}</small>
                   <template v-if="activeCarrier(n, key)">
-                    <b :class="latencyClass(activeCarrier(n, key)?.avg_ms)"
+                    <b :class="latencyClass(activeCarrier(n, key)?.avg_ms)" class="roll"
                       ><Quantity :value="fmtLatency(activeCarrier(n, key)?.avg_ms)"
                     /></b>
                     <small :class="lossClass(activeCarrier(n, key)?.loss_percent)">{{
@@ -723,7 +809,7 @@ onUnmounted(() => {
                 ><b v-else>—</b>
               </span>
               <span class="chevron" aria-hidden="true">{{ expandedIds.has(n.id) ? '−' : '+' }}</span>
-            </button>
+            </div>
             <div class="availability" :class="{ revealed: expandedIds.has(n.id) }">
               <small>{{ t('statusCoverage90d') }}</small>
               <span class="days">

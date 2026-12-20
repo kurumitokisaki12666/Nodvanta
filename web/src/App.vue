@@ -24,6 +24,7 @@ import {
   type MessageKey,
 } from './i18n'
 import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
+import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
 
 type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
@@ -150,6 +151,9 @@ type SanwangSeries = {
   ct: SanwangPoint[]
   cu: SanwangPoint[]
   cm: SanwangPoint[]
+  ct_v6?: SanwangPoint[]
+  cu_v6?: SanwangPoint[]
+  cm_v6?: SanwangPoint[]
 }
 type SessionInfo = {
   id: string
@@ -375,11 +379,24 @@ async function loadNodeMetrics() {
   }
 }
 
+const nodeHasSanwangV6 = (node: Node) => {
+  const sw = node.telemetry?.sanwang
+  return Boolean(sw?.v6_available && (sw.ct_v6 || sw.cu_v6 || sw.cm_v6))
+}
+const nodeSwVer = (node: Node): SanwangIpVer => getNodeSanwangVer(node.id)
+const switchNodeSwVer = (node: Node, ver: SanwangIpVer) => setNodeSanwangVer(node.id, ver)
+const switchAllAdminSwVer = (ver: SanwangIpVer) =>
+  setAllNodesSanwangVer(nodes.value.map(n => n.id), ver)
+
 const sanwangChart = computed(() => {
   const s = sanwangSeries.value
   if (!s) return { timestamps: [] as number[], latency: [], loss: [] }
+  const useV6 = selectedNodeId.value ? getNodeSanwangVer(selectedNodeId.value) === 'v6' : false
+  const ctArr = useV6 ? (s.ct_v6 ?? []) : s.ct
+  const cuArr = useV6 ? (s.cu_v6 ?? []) : s.cu
+  const cmArr = useV6 ? (s.cm_v6 ?? []) : s.cm
   const tsSet = new Set<number>()
-  for (const p of [...s.ct, ...s.cu, ...s.cm]) tsSet.add(p.ts)
+  for (const p of [...ctArr, ...cuArr, ...cmArr]) tsSet.add(p.ts)
   const timestamps = Array.from(tsSet).sort((a, b) => a - b)
   const pick = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
     const m = new Map<number, number>()
@@ -389,14 +406,14 @@ const sanwangChart = computed(() => {
   return {
     timestamps,
     latency: [
-      { label: t('carrierCtMs'), color: '#22c55e', values: pick(s.ct, 'avg_ms') },
-      { label: t('carrierCuMs'), color: '#60a5fa', values: pick(s.cu, 'avg_ms') },
-      { label: t('carrierCmMs'), color: '#f59e0b', values: pick(s.cm, 'avg_ms') },
+      { label: t('carrierCtMs'), color: '#22c55e', values: pick(ctArr, 'avg_ms') },
+      { label: t('carrierCuMs'), color: '#60a5fa', values: pick(cuArr, 'avg_ms') },
+      { label: t('carrierCmMs'), color: '#f59e0b', values: pick(cmArr, 'avg_ms') },
     ],
     loss: [
-      { label: t('carrierCtLoss'), color: '#22c55e', values: pick(s.ct, 'loss_percent') },
-      { label: t('carrierCuLoss'), color: '#60a5fa', values: pick(s.cu, 'loss_percent') },
-      { label: t('carrierCmLoss'), color: '#f59e0b', values: pick(s.cm, 'loss_percent') },
+      { label: t('carrierCtLoss'), color: '#22c55e', values: pick(ctArr, 'loss_percent') },
+      { label: t('carrierCuLoss'), color: '#60a5fa', values: pick(cuArr, 'loss_percent') },
+      { label: t('carrierCmLoss'), color: '#f59e0b', values: pick(cmArr, 'loss_percent') },
     ],
   }
 })
@@ -1347,6 +1364,8 @@ onMounted(() => {
                 >
                   {{ t('batchDeleteBtn', { n: selectedBatchIds.length }) }}
                 </button>
+                <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v4')">{{ t('swAllV4Btn') }}</button>
+                <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v6')">{{ t('swAllV6Btn') }}</button>
                 <button type="button" class="nav-pill" @click="regionView = !regionView">
                   {{ regionView ? t('tableView') : t('regionView') }}
                 </button>
@@ -1436,11 +1455,37 @@ onMounted(() => {
                         <small v-if="node.telemetry?.sanwang?.available === false && !node.telemetry?.sanwang?.v6_available" class="red">
                           {{ t('sanwangShortUnavailable', { reason: node.telemetry.sanwang.error || t('sanwangShortMissingCap') }) }}
                         </small>
-                        <small v-else-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
-                          IPv4 · {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
-                        </small>
-                        <small v-if="node.telemetry?.sanwang?.v6_available && (node.telemetry.sanwang.ct_v6 || node.telemetry.sanwang.cu_v6 || node.telemetry.sanwang.cm_v6)">
-                          IPv6 · {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct_v6) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu_v6) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm_v6) }}
+                        <small v-else-if="node.telemetry?.sanwang" class="sw-inline-row" @click.stop>
+                          <span class="sw-seg-inline" role="group" :aria-label="t('swSwitchAria', { name: node.metadata.name || node.id })">
+                            <button
+                              type="button"
+                              :class="{ active: nodeSwVer(node) === 'v4' }"
+                              @click.stop="switchNodeSwVer(node, 'v4')"
+                            >
+                              {{ t('swShortV4') }}
+                            </button>
+                            <button
+                              type="button"
+                              :class="{ active: nodeSwVer(node) === 'v6' }"
+                              :disabled="!nodeHasSanwangV6(node)"
+                              :title="nodeHasSanwangV6(node) ? t('labelIpv6') : t('swNoIpv6Tip')"
+                              @click.stop="switchNodeSwVer(node, 'v6')"
+                            >
+                              {{ t('swShortV6') }}
+                            </button>
+                          </span>
+                          <span v-if="nodeSwVer(node) === 'v6'">
+                            <template v-if="nodeHasSanwangV6(node)">
+                              {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct_v6) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu_v6) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm_v6) }}
+                            </template>
+                            <template v-else>{{ t('carrierCt') }} — · {{ t('carrierCu') }} — · {{ t('carrierCm') }} —</template>
+                          </span>
+                          <span v-else>
+                            <template v-if="node.telemetry.sanwang.available !== false">
+                              {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
+                            </template>
+                            <template v-else>{{ t('carrierCt') }} — · {{ t('carrierCu') }} — · {{ t('carrierCm') }} —</template>
+                          </span>
                         </small>
                       </span>
                     </td>
