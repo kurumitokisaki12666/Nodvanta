@@ -145,11 +145,13 @@ jobs:
               ls -lh /usr/local/bin/nodvanta-agent
 
               echo "=== Verify non-root WITHOUT CAP_NET_RAW (ping_group_range=1 0) ==="
-              (timeout 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy /usr/local/bin/nodvanta-agent" 2>&1 || true) | tee /tmp/no_cap.log
+              timeout --kill-after=1 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy exec /usr/local/bin/nodvanta-agent" >/tmp/no_cap.log 2>&1 || true
+              cat /tmp/no_cap.log
               grep -q "missing CAP_NET_RAW" /tmp/no_cap.log
 
               echo "=== Verify non-root WITH CAP_NET_RAW (ping_group_range=1 0) ==="
               setcap cap_net_raw+ep /usr/local/bin/nodvanta-agent
-              (timeout 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy /usr/local/bin/nodvanta-agent" 2>&1 || true) | tee /tmp/with_cap.log
+              timeout --kill-after=1 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy exec /usr/local/bin/nodvanta-agent" >/tmp/with_cap.log 2>&1 || true
+              cat /tmp/with_cap.log
               grep -q "ICMP probe self-check OK" /tmp/with_cap.log
             '
