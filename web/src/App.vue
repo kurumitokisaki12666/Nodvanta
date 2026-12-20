@@ -70,6 +70,9 @@ type Telemetry = {
     ct?: { avg_ms: number | null; loss_percent: number; target: string } | null
     cu?: { avg_ms: number | null; loss_percent: number; target: string } | null
     cm?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    mode?: string
+    available?: boolean
+    error?: string | null
   } | null
 }
 type Node = {
@@ -900,6 +903,10 @@ onMounted(() => {
             </article>
           </div>
 
+          <p v-if="selectedNode.telemetry?.sanwang?.available === false" class="notice">
+            三网探测不可用（{{ (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase() }}）：{{ selectedNode.telemetry.sanwang.error || '权限不足，请检查 CAP_NET_RAW' }}
+          </p>
+
           <section class="charts-grid">
             <MetricChart title="CPU Utilization (%)" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart title="Memory Utilization (%)" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
@@ -1097,7 +1104,10 @@ onMounted(() => {
                           {{ node.metadata.region || node.telemetry?.os_name || (lang === 'zh' ? '尚未上报' : 'No heartbeat yet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
                         </small>
-                        <small v-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
+                        <small v-if="node.telemetry?.sanwang?.available === false" class="red">
+                          三网不可用：{{ node.telemetry.sanwang.error || '缺 CAP_NET_RAW' }}
+                        </small>
+                        <small v-else-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
                           电信 {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · 联通 {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · 移动 {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
                         </small>
                       </span>

@@ -18,9 +18,17 @@ pub struct MonthlyTrafficSummary {
     pub total_bytes: u64,
 }
 
-pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.209.5:53";
-pub const DEFAULT_SANWANG_CU_TARGET: &str = "210.22.70.3:53";
-pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.112.50:53";
+/// Default three-carrier targets (Node -> Mainland China).
+/// Policy: Every default target MUST be double-verified before changing:
+///   1) Authoritative single-carrier ASN / APNIC RDAP ownership (never Anycast DNS)
+///   2) Verified ICMP reachability from overseas (non-Mainland China) nodes.
+/// - CT: 202.96.209.5   (AS4812 CHINANET-SH, Shanghai, ~31ms 0% loss from HK)
+/// - CU: 221.5.203.98   (AS4837 UNICOM-CQ, Chongqing, ~31ms 0% loss from HK)
+/// - CM: 211.136.112.50 (AS24400 CMNET-shanghai, Shanghai, ~60ms 0% loss from HK)
+pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.209.5";
+pub const DEFAULT_SANWANG_CU_TARGET: &str = "221.5.203.98";
+pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.112.50";
+pub const DEFAULT_SANWANG_MODE: &str = "icmp";
 pub const DEFAULT_SANWANG_INTERVAL_SEC: u64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,11 +41,38 @@ pub struct SanwangCarrierStat {
     pub observed_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+fn default_sanwang_mode() -> String {
+    DEFAULT_SANWANG_MODE.to_owned()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SanwangTelemetry {
     pub ct: Option<SanwangCarrierStat>,
     pub cu: Option<SanwangCarrierStat>,
     pub cm: Option<SanwangCarrierStat>,
+    #[serde(default = "default_sanwang_mode")]
+    pub mode: String,
+    #[serde(default = "default_true_bool")]
+    pub available: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Default for SanwangTelemetry {
+    fn default() -> Self {
+        Self {
+            ct: None,
+            cu: None,
+            cm: None,
+            mode: default_sanwang_mode(),
+            available: true,
+            error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +80,8 @@ pub struct SanwangTargetsConfig {
     pub ct: String,
     pub cu: String,
     pub cm: String,
+    #[serde(default = "default_sanwang_mode")]
+    pub mode: String,
     #[serde(default = "default_sanwang_interval")]
     pub interval_sec: u64,
 }
@@ -59,6 +96,7 @@ impl Default for SanwangTargetsConfig {
             ct: DEFAULT_SANWANG_CT_TARGET.to_owned(),
             cu: DEFAULT_SANWANG_CU_TARGET.to_owned(),
             cm: DEFAULT_SANWANG_CM_TARGET.to_owned(),
+            mode: default_sanwang_mode(),
             interval_sec: DEFAULT_SANWANG_INTERVAL_SEC,
         }
     }

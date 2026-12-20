@@ -2,11 +2,11 @@
 
 Lightweight, self-hosted server telemetry, service monitoring, alerting, and public status dashboard written in **Rust (Axum + SQLite)** and **Vue 3 + TypeScript** (compiled and embedded into a single server binary).
 
-Current release: **0.8.0** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
+Current release: **0.8.1** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
 
 ## Key Features
 
-- **Low-footprint Rust Agent**: collects total & per-core CPU, load average (`/proc/loadavg` on Linux), memory & swap, deduplicated per-mountpoint disks, real-time network RX/TX rates, monthly traffic counters, Linux `/proc/diskstats` disk I/O, lightweight `/proc` process count, temperature (`Unknown` when unavailable), IPv4/IPv6, kernel/arch/version, optional read-only Docker container stats (`NODVANTA_ENABLE_DOCKER_STATS=true`), and independent async **Three-Carrier TCPing** (`电信/联通/移动`, Node → CN, 10 probes/60s, dynamic target sync from panel).
+- **Low-footprint Rust Agent**: collects total & per-core CPU, load average (`/proc/loadavg` on Linux), memory & swap, deduplicated per-mountpoint disks, real-time network RX/TX rates, monthly traffic counters, Linux `/proc/diskstats` disk I/O, lightweight `/proc` process count, temperature (`Unknown` when unavailable), IPv4/IPv6, kernel/arch/version, optional read-only Docker container stats (`NODVANTA_ENABLE_DOCKER_STATS=true`), and independent async **Three-Carrier Native ICMP Echo** (with optional TCPing mode; `电信/联通/移动`, Node → CN, 10 probes/60s, dynamic target sync from panel, non-root `CAP_NET_RAW`).
 - **Time-series History & Charts**: SQLite raw + incremental 1m / 5m / 1h tiered rollups (plus `node_sanwang_raw` / `node_sanwang_hourly`), configurable retention cleanup, billing-cycle monthly traffic accounting by `traffic_reset_day`, and interactive SVG history charts (`1h` / `6h` / `24h` / `7d` / `30d` + 24h three-carrier latency & loss).
 - **Offline State Machine & Alerts**: debounced `pending` / `online` / `suspected` / `offline` / recovery state machine, sustained-duration CPU/Memory/Disk rules, three-carrier latency/loss rules, traffic quota & expiry countdown alerts (`30/7/3/1` days), cooldown/deduplication/silence/ack, and extensible notification channels (**Telegram Bot**, **SMTP Email**, **Generic Webhook**) with retry queue.
 - **Synthetic Service Checks & SSRF Guard**: HTTP (status code, keyword, latency), TCP, Ping (with TCP fallback), DNS, and real TLS SSL certificate remaining-days checks; blocks private/loopback/reserved IPs by default (configurable override).
@@ -43,6 +43,19 @@ curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/s
            NODVANTA_NODE_ID='my-vps-01' \
            NODVANTA_NODE_TOKEN='paste-the-node-token' sh
 ```
+
+### Three-Carrier ICMP Permissions (`CAP_NET_RAW`)
+
+The agent runs as the dedicated non-root `nodvanta` user and uses native ICMP Echo by default. Fresh installs via `install-agent.sh` automatically grant `CAP_NET_RAW`. For **existing installations upgrading to `v0.8.1+`**, add the capability to the systemd unit and reload:
+
+```sh
+sudo mkdir -p /etc/systemd/system/nodvanta-agent.service.d
+printf '[Service]\nAmbientCapabilities=CAP_NET_RAW\nCapabilityBoundingSet=CAP_NET_RAW\n' | \
+  sudo tee /etc/systemd/system/nodvanta-agent.service.d/icmp.conf
+sudo systemctl daemon-reload && sudo systemctl restart nodvanta-agent
+```
+
+When running the agent inside Docker, pass `--cap-add NET_RAW`. If `CAP_NET_RAW` is missing, the agent logs a clear diagnostic and reports `available=false` (rendered as `—` on `/status`, never faking `100%` packet loss). Any future changes to default three-carrier targets must be double-verified for both **single-carrier ASN ownership** and **overseas ICMP reachability**.
 
 ## Development Setup
 

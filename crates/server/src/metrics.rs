@@ -1,6 +1,6 @@
-use crate::AppState;
+use crate::{record_audit, AppState, PeerIp};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -315,6 +315,9 @@ pub async fn record_sanwang_sample(
     node_id: &str,
     sanwang: &SanwangTelemetry,
 ) -> anyhow::Result<()> {
+    if !sanwang.available {
+        return Ok(());
+    }
     let carriers: [(&str, Option<&SanwangCarrierStat>); 3] = [
         ("ct", sanwang.ct.as_ref()),
         ("cu", sanwang.cu.as_ref()),
@@ -469,6 +472,35 @@ pub async fn get_node_sanwang(
         cu,
         cm,
     }))
+}
+
+pub async fn clear_sanwang_history(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let raw_deleted = sqlx::query("DELETE FROM node_sanwang_raw")
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .rows_affected();
+    let hourly_deleted = sqlx::query("DELETE FROM node_sanwang_hourly")
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .rows_affected();
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "sanwang.history_clear",
+        "all",
+        &peer.0,
+        &format!("cleared {raw_deleted} raw and {hourly_deleted} hourly sanwang rows"),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "raw_deleted": raw_deleted,
+        "hourly_deleted": hourly_deleted
+    })))
 }
 
 pub async fn get_node_metrics(

@@ -75,9 +75,10 @@ const incForm = ref({
 })
 
 const probeSettings = ref({
-  sanwang_ct_target: '202.96.209.5:53',
-  sanwang_cu_target: '210.22.70.3:53',
-  sanwang_cm_target: '211.136.112.50:53',
+  sanwang_mode: 'icmp',
+  sanwang_ct_target: '202.96.209.5',
+  sanwang_cu_target: '221.5.203.98',
+  sanwang_cm_target: '211.136.112.50',
   sanwang_interval_sec: '60',
   disk_warn_percent: '80',
   disk_danger_percent: '90',
@@ -111,9 +112,10 @@ async function loadAll() {
     incidents.value = (await ir.json()) as Incident[]
     settings.value = (await sr.json()) as Record<string, string>
     probeSettings.value = {
-      sanwang_ct_target: settings.value.sanwang_ct_target || '202.96.209.5:53',
-      sanwang_cu_target: settings.value.sanwang_cu_target || '210.22.70.3:53',
-      sanwang_cm_target: settings.value.sanwang_cm_target || '211.136.112.50:53',
+      sanwang_mode: settings.value.sanwang_mode || 'icmp',
+      sanwang_ct_target: settings.value.sanwang_ct_target || '202.96.209.5',
+      sanwang_cu_target: settings.value.sanwang_cu_target || '221.5.203.98',
+      sanwang_cm_target: settings.value.sanwang_cm_target || '211.136.112.50',
       sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
       disk_warn_percent: settings.value.disk_warn_percent || '80',
       disk_danger_percent: settings.value.disk_danger_percent || '90',
@@ -216,6 +218,19 @@ async function saveProbeSettings() {
   }
 }
 
+async function clearSanwangHistory() {
+  if (!window.confirm('确认清空所有节点的三网历史记录？此操作不可撤销。')) return
+  err.value = ''
+  msg.value = ''
+  try {
+    const r = await props.request('/api/v1/sanwang/history', { method: 'DELETE' })
+    const res = (await r.json()) as { raw_deleted: number; hourly_deleted: number }
+    msg.value = `已清空三网历史：原始 ${res.raw_deleted} 条，小时聚合 ${res.hourly_deleted} 条。`
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to clear sanwang history'
+  }
+}
+
 async function createIncident() {
   err.value = ''
   msg.value = ''
@@ -308,21 +323,31 @@ onMounted(() => {
 
   <!-- SANWANG TARGETS & VISUAL THRESHOLDS -->
   <section class="panel panel-body">
-    <div class="eyebrow">SANWANG TCPING · THRESHOLDS</div>
+    <div class="eyebrow">SANWANG ICMP/TCP · THRESHOLDS</div>
     <h2>三网探测目标（机器 → 国内）与预警阈值</h2>
-    <p class="hint">修改三网目标 IP:端口 后，Agent 在下一次心跳响应中自动拉取并生效。磁盘/延迟/丢包阈值控制状态页标黄与标红。</p>
+    <p class="hint">默认采用原生 ICMP Echo（需 Agent 具备 CAP_NET_RAW 能力）；切换为 TCP 模式时支持指定 IP:端口。注意默认三目标归属地不同（上海/重庆/上海），横向对比存在地理差。</p>
     <form class="sec-form" @submit.prevent="saveProbeSettings">
       <div class="form-grid">
-        <label>电信目标 (CT IP:Port)<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5:53" /></label>
-        <label>联通目标 (CU IP:Port)<input v-model="probeSettings.sanwang_cu_target" required placeholder="210.22.70.3:53" /></label>
-        <label>移动目标 (CM IP:Port)<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50:53" /></label>
+        <label>
+          探测模式
+          <select v-model="probeSettings.sanwang_mode">
+            <option value="icmp">ICMP Echo（默认）</option>
+            <option value="tcp">TCP（TCPing）</option>
+          </select>
+        </label>
+        <label>电信目标（上海 AS4812）<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" /></label>
+        <label>联通目标（重庆 AS4837）<input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" /></label>
+        <label>移动目标（上海 AS24400）<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" /></label>
         <label>探测周期 (秒)<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
         <label>磁盘标黄阈值 (%)<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
         <label>磁盘标红阈值 (%)<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>
         <label>延迟标黄阈值 (ms)<input v-model="probeSettings.latency_warn_ms" type="number" min="1" max="5000" /></label>
         <label>延迟标红阈值 (ms)<input v-model="probeSettings.latency_danger_ms" type="number" min="1" max="10000" /></label>
       </div>
-      <button class="add">保存配置</button>
+      <div class="policy-row" style="margin-top: 10px">
+        <button class="add">保存配置</button>
+        <button type="button" class="mini danger" @click="clearSanwangHistory">清空三网历史</button>
+      </div>
     </form>
   </section>
 

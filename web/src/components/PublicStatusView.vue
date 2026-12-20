@@ -20,6 +20,8 @@ type PublicSanwang = {
   ct: PublicSanwangCarrier | null
   cu: PublicSanwangCarrier | null
   cm: PublicSanwangCarrier | null
+  mode?: string
+  available?: boolean
 }
 
 type PublicThresholds = {
@@ -245,8 +247,13 @@ function fmtLoss(loss: number | null | undefined): string {
 }
 
 function hasAnySanwang(sw: PublicSanwang | null | undefined): boolean {
-  return Boolean(sw && (sw.ct || sw.cu || sw.cm))
+  return Boolean(sw && (sw.available === false || sw.ct || sw.cu || sw.cm))
 }
+
+const activeSanwangMode = computed(() => {
+  const first = data.value?.nodes.find(n => n.sanwang?.mode)?.sanwang?.mode
+  return (first || 'icmp').toUpperCase()
+})
 
 function buildSanwangChart(series: SanwangSeries | undefined) {
   if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
@@ -480,7 +487,13 @@ onMounted(() => {
           <strong>{{ fmtBytes(data.summary.total_monthly_traffic_bytes) }}</strong>
         </span>
         <span class="status-summary-dot">·</span>
-        <span class="sw-dir-hint">{{ isZh ? '三网探测：机器 → 国内 (TCPing)' : 'Carrier probe: Node → CN (TCPing)' }}</span>
+        <span class="sw-dir-hint">
+          {{
+            isZh
+              ? `三网探测：机器 → 国内 (${activeSanwangMode} · 沪电信/渝联通/沪移动)`
+              : `Carrier probe: Node → CN (${activeSanwangMode} · SH-CT/CQ-CU/SH-CM)`
+          }}
+        </span>
       </section>
 
       <!-- Incidents (shown only when non-empty) -->
@@ -539,21 +552,26 @@ onMounted(() => {
                     <template v-if="n.os_name">{{ n.os_name }}</template>
                     <template v-if="!n.provider && !n.os_name">{{ statusText(n.status) }}</template>
                   </div>
-                  <div v-if="hasAnySanwang(n.sanwang)" class="row-sanwang" :title="isZh ? '探测方向：机器 → 国内 (TCPing)' : 'Direction: Node → CN (TCPing)'">
-                    <span v-if="n.sanwang?.ct">
-                      {{ isZh ? '电信' : 'CT' }}
-                      <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
-                    </span>
-                    <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
-                    <span v-if="n.sanwang?.cu">
-                      {{ isZh ? '联通' : 'CU' }}
-                      <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
-                    </span>
-                    <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
-                    <span v-if="n.sanwang?.cm">
-                      {{ isZh ? '移动' : 'CM' }}
-                      <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
-                    </span>
+                  <div v-if="hasAnySanwang(n.sanwang)" class="row-sanwang" :title="isZh ? '探测方向：机器 → 国内（沪电信/渝联通/沪移动）' : 'Direction: Node → CN (SH-CT/CQ-CU/SH-CM)'">
+                    <template v-if="n.sanwang?.available === false">
+                      <span class="sw-muted">{{ isZh ? '电信 — · 联通 — · 移动 —' : 'CT — · CU — · CM —' }}</span>
+                    </template>
+                    <template v-else>
+                      <span v-if="n.sanwang?.ct">
+                        {{ isZh ? '电信' : 'CT' }}
+                        <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
+                      </span>
+                      <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
+                      <span v-if="n.sanwang?.cu">
+                        {{ isZh ? '联通' : 'CU' }}
+                        <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
+                      </span>
+                      <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
+                      <span v-if="n.sanwang?.cm">
+                        {{ isZh ? '移动' : 'CM' }}
+                        <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
+                      </span>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -718,17 +736,22 @@ onMounted(() => {
             </div>
 
             <div v-if="hasAnySanwang(n.sanwang)" class="m-sanwang-line">
-              <span v-if="n.sanwang?.ct">
-                {{ isZh ? '电信' : 'CT' }} <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
-              </span>
-              <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
-              <span v-if="n.sanwang?.cu">
-                {{ isZh ? '联通' : 'CU' }} <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
-              </span>
-              <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
-              <span v-if="n.sanwang?.cm">
-                {{ isZh ? '移动' : 'CM' }} <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
-              </span>
+              <template v-if="n.sanwang?.available === false">
+                <span class="sw-muted">{{ isZh ? '电信 — · 联通 — · 移动 —' : 'CT — · CU — · CM —' }}</span>
+              </template>
+              <template v-else>
+                <span v-if="n.sanwang?.ct">
+                  {{ isZh ? '电信' : 'CT' }} <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
+                </span>
+                <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
+                <span v-if="n.sanwang?.cu">
+                  {{ isZh ? '联通' : 'CU' }} <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
+                </span>
+                <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
+                <span v-if="n.sanwang?.cm">
+                  {{ isZh ? '移动' : 'CM' }} <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
+                </span>
+              </template>
             </div>
 
             <!-- Tap-to-expand secondary details -->
@@ -796,7 +819,7 @@ onMounted(() => {
       </template>
 
       <footer class="footer">
-        <span>Nodvanta v0.8.0</span>
+        <span>Nodvanta v0.8.1</span>
         <span>{{ isZh ? '克制监控 · 实时数据' : 'Restrained monitoring' }}</span>
       </footer>
     </template>

@@ -8,7 +8,9 @@ use reqwest::Url;
 use std::{
     collections::HashSet,
     env,
-    net::UdpSocket,
+    io::ErrorKind,
+    mem::MaybeUninit,
+    net::{Ipv4Addr, SocketAddrV4, ToSocketAddrs, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -82,6 +84,24 @@ async fn main() -> Result<()> {
     let sanwang_notify = Arc::new(Notify::new());
 
     if sanwang_enabled {
+        match check_icmp_capability() {
+            Ok(kind) => {
+                eprintln!("nodvanta-agent: ICMP probe self-check OK (socket={kind})");
+            }
+            Err(reason) => {
+                eprintln!(
+                    "nodvanta-agent: ICMP probe unavailable ({reason}). Grant CAP_NET_RAW (systemd AmbientCapabilities=CAP_NET_RAW or Docker --cap-add NET_RAW) or switch probe mode to tcp."
+                );
+                *sanwang_latest.write().await = Some(SanwangTelemetry {
+                    ct: None,
+                    cu: None,
+                    cm: None,
+                    mode: "icmp".into(),
+                    available: false,
+                    error: Some(reason),
+                });
+            }
+        }
         let targets_bg = Arc::clone(&sanwang_targets);
         let latest_bg = Arc::clone(&sanwang_latest);
         let notify_bg = Arc::clone(&sanwang_notify);
@@ -580,6 +600,237 @@ async fn collect_docker_stats() -> Vec<ContainerStat> {
         .collect()
 }
 
+fn open_icmp_socket() -> std::result::Result<(socket2::Socket, bool), std::io::Error> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    match Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4)) {
+        Ok(sock) => Ok((sock, true)),
+        Err(raw_err) => {
+            #[cfg(unix)]
+            {
+                if let Ok(sock) = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4)) {
+                    return Ok((sock, false));
+                }
+            }
+            Err(raw_err)
+        }
+    }
+}
+
+fn classify_icmp_error(err: &std::io::Error) -> String {
+    let raw = err.raw_os_error();
+    if err.kind() == ErrorKind::PermissionDenied || matches!(raw, Some(1) | Some(13) | Some(10013))
+    {
+        "missing CAP_NET_RAW (permission denied)".to_owned()
+    } else {
+        format!("ICMP socket unavailable: {err}")
+    }
+}
+
+fn check_icmp_capability() -> std::result::Result<&'static str, String> {
+    match open_icmp_socket() {
+        Ok((_sock, true)) => Ok("raw"),
+        Ok((_sock, false)) => Ok("dgram"),
+        Err(err) => Err(classify_icmp_error(&err)),
+    }
+}
+
+pub fn extract_host_for_icmp(target: &str) -> &str {
+    let trimmed = target.trim();
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if !host.is_empty() && !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) {
+            return host;
+        }
+    }
+    trimmed
+}
+
+pub fn normalize_tcp_target(target: &str) -> String {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if !host.is_empty() && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            return trimmed.to_owned();
+        }
+    }
+    format!("{trimmed}:53")
+}
+
+pub fn icmp_checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < data.len() {
+        sum += u32::from(u16::from_be_bytes([data[i], data[i + 1]]));
+        i += 2;
+    }
+    if i < data.len() {
+        sum += u32::from(u16::from_be_bytes([data[i], 0]));
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+pub fn build_icmp_echo_request(ident: u16, seq: u16) -> [u8; 16] {
+    let mut pkt = [0u8; 16];
+    pkt[0] = 8; // Echo Request
+    pkt[1] = 0; // Code 0
+    pkt[4..6].copy_from_slice(&ident.to_be_bytes());
+    pkt[6..8].copy_from_slice(&seq.to_be_bytes());
+    // 8-byte ASCII payload
+    pkt[8..16].copy_from_slice(b"NODVANTA");
+    let csum = icmp_checksum(&pkt);
+    pkt[2..4].copy_from_slice(&csum.to_be_bytes());
+    pkt
+}
+
+pub fn parse_icmp_echo_reply(
+    buf: &[u8],
+    strip_ip_header: bool,
+    expected_ident: u16,
+    expected_seq: u16,
+) -> bool {
+    let icmp = if strip_ip_header {
+        if buf.len() < 20 {
+            return false;
+        }
+        let version = buf[0] >> 4;
+        let ihl = ((buf[0] & 0x0f) as usize) * 4;
+        if version != 4 || ihl < 20 || buf.len() < ihl + 8 {
+            return false;
+        }
+        &buf[ihl..]
+    } else {
+        if buf.len() < 8 {
+            return false;
+        }
+        buf
+    };
+    if icmp[0] != 0 || icmp[1] != 0 {
+        return false; // Not Echo Reply (type=0, code=0)
+    }
+    let ident = u16::from_be_bytes([icmp[4], icmp[5]]);
+    let seq = u16::from_be_bytes([icmp[6], icmp[7]]);
+    if strip_ip_header && ident != expected_ident {
+        return false;
+    }
+    seq == expected_seq
+}
+
+fn resolve_ipv4(host: &str) -> Option<Ipv4Addr> {
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return Some(ip);
+    }
+    (host, 0)
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|addr| match addr {
+            std::net::SocketAddr::V4(v4) => Some(*v4.ip()),
+            std::net::SocketAddr::V6(_) => None,
+        })
+}
+
+fn probe_carrier_icmp_blocking(
+    target: &str,
+    carrier_tag: u16,
+    count: usize,
+    interval: Duration,
+    timeout: Duration,
+) -> std::result::Result<SanwangCarrierStat, String> {
+    let (sock, strip_ip_header) = open_icmp_socket().map_err(|e| classify_icmp_error(&e))?;
+    let host = extract_host_for_icmp(target);
+    let total = count.max(1);
+    let Some(dst_ip) = resolve_ipv4(host) else {
+        let samples = vec![None; total];
+        return Ok(aggregate_tcping_samples(&samples, host, Utc::now()));
+    };
+    let dst_addr: socket2::SockAddr = SocketAddrV4::new(dst_ip, 0).into();
+    let ident = ((std::process::id() as u16) & 0x0fff) | ((carrier_tag & 0x0f) << 12);
+
+    let mut samples = Vec::with_capacity(total);
+    let mut recv_buf = [MaybeUninit::<u8>::uninit(); 512];
+
+    for i in 0..total {
+        let seq = (i + 1) as u16;
+        let pkt = build_icmp_echo_request(ident, seq);
+        let started = Instant::now();
+        let mut rtt_ms: Option<f64> = None;
+
+        if sock.send_to(&pkt, &dst_addr).is_ok() {
+            let deadline = started + timeout;
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let _ = sock.set_read_timeout(Some(remaining));
+                match sock.recv_from(&mut recv_buf) {
+                    Ok((n, from)) => {
+                        let from_ok = from
+                            .as_socket_ipv4()
+                            .map(|v4| *v4.ip() == dst_ip)
+                            .unwrap_or(false);
+                        if !from_ok {
+                            continue;
+                        }
+                        let data = unsafe {
+                            std::slice::from_raw_parts(recv_buf.as_ptr() as *const u8, n)
+                        };
+                        if parse_icmp_echo_reply(data, strip_ip_header, ident, seq) {
+                            rtt_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                            break;
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                        ) =>
+                    {
+                        if e.kind() == ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+
+        samples.push(rtt_ms);
+        if i + 1 < total && !interval.is_zero() {
+            std::thread::sleep(interval);
+        }
+    }
+
+    Ok(aggregate_tcping_samples(&samples, host, Utc::now()))
+}
+
+async fn probe_carrier_icmp(
+    target: String,
+    carrier_tag: u16,
+) -> std::result::Result<Option<SanwangCarrierStat>, String> {
+    let trimmed = target.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    tokio::task::spawn_blocking(move || {
+        probe_carrier_icmp_blocking(
+            &trimmed,
+            carrier_tag,
+            10,
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        )
+    })
+    .await
+    .map_err(|e| format!("ICMP probe task error: {e}"))?
+    .map(Some)
+}
+
 async fn sanwang_probe_loop(
     targets: Arc<RwLock<SanwangTargetsConfig>>,
     latest: Arc<RwLock<Option<SanwangTelemetry>>>,
@@ -589,12 +840,50 @@ async fn sanwang_probe_loop(
     loop {
         let cfg = targets.read().await.clone();
         let wait_sec = interval_override.unwrap_or(cfg.interval_sec.max(10)).max(5);
-        let (ct, cu, cm) = tokio::join!(
-            probe_carrier_if_configured(&cfg.ct),
-            probe_carrier_if_configured(&cfg.cu),
-            probe_carrier_if_configured(&cfg.cm),
-        );
-        let snapshot = SanwangTelemetry { ct, cu, cm };
+        let use_tcp = cfg.mode.eq_ignore_ascii_case("tcp");
+
+        let snapshot = if use_tcp {
+            let (ct, cu, cm) = tokio::join!(
+                probe_carrier_if_configured(&cfg.ct),
+                probe_carrier_if_configured(&cfg.cu),
+                probe_carrier_if_configured(&cfg.cm),
+            );
+            SanwangTelemetry {
+                ct,
+                cu,
+                cm,
+                mode: "tcp".into(),
+                available: true,
+                error: None,
+            }
+        } else {
+            let (ct_res, cu_res, cm_res) = tokio::join!(
+                probe_carrier_icmp(cfg.ct.clone(), 1),
+                probe_carrier_icmp(cfg.cu.clone(), 2),
+                probe_carrier_icmp(cfg.cm.clone(), 3),
+            );
+            match (ct_res, cu_res, cm_res) {
+                (Ok(ct), Ok(cu), Ok(cm)) => SanwangTelemetry {
+                    ct,
+                    cu,
+                    cm,
+                    mode: "icmp".into(),
+                    available: true,
+                    error: None,
+                },
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                    eprintln!("nodvanta-agent: ICMP probe unavailable: {e}");
+                    SanwangTelemetry {
+                        ct: None,
+                        cu: None,
+                        cm: None,
+                        mode: "icmp".into(),
+                        available: false,
+                        error: Some(e),
+                    }
+                }
+            }
+        };
         *latest.write().await = Some(snapshot);
 
         tokio::select! {
@@ -605,13 +894,13 @@ async fn sanwang_probe_loop(
 }
 
 async fn probe_carrier_if_configured(target: &str) -> Option<SanwangCarrierStat> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
+    let normalized = normalize_tcp_target(target);
+    if normalized.is_empty() {
         return None;
     }
     Some(
         probe_carrier_tcping(
-            trimmed,
+            &normalized,
             10,
             Duration::from_millis(200),
             Duration::from_secs(2),
@@ -870,5 +1159,42 @@ mod tests {
         .await;
         assert_eq!(lost_stat.loss_percent, 100.0);
         assert_eq!(lost_stat.avg_ms, None);
+    }
+
+    #[test]
+    fn icmp_packet_checksum_and_reply_parsing_work() {
+        let req = build_icmp_echo_request(0x1234, 7);
+        assert_eq!(req[0], 8);
+        assert_eq!(req[1], 0);
+        // Valid RFC 1071 checksum verifies to 0 over the whole packet
+        assert_eq!(icmp_checksum(&req), 0);
+
+        // Build synthetic Echo Reply (type=0) wrapped in a 20-byte IPv4 header
+        let mut reply = req;
+        reply[0] = 0;
+        reply[2] = 0;
+        reply[3] = 0;
+        let csum = icmp_checksum(&reply);
+        reply[2..4].copy_from_slice(&csum.to_be_bytes());
+
+        let mut raw_ipv4 = vec![0u8; 20];
+        raw_ipv4[0] = 0x45; // IPv4, IHL=5 (20 bytes)
+        raw_ipv4.extend_from_slice(&reply);
+
+        assert!(parse_icmp_echo_reply(&raw_ipv4, true, 0x1234, 7));
+        assert!(!parse_icmp_echo_reply(&raw_ipv4, true, 0x9999, 7)); // wrong ident
+        assert!(!parse_icmp_echo_reply(&raw_ipv4, true, 0x1234, 8)); // wrong seq
+        assert!(!parse_icmp_echo_reply(&req, false, 0x1234, 7)); // Echo Request, not Reply
+                                                                 // DGRAM mode ignores ident (kernel demuxes) and matches seq
+        assert!(parse_icmp_echo_reply(&reply, false, 0x9999, 7));
+        assert!(!parse_icmp_echo_reply(&reply, false, 0x1234, 9));
+    }
+
+    #[test]
+    fn target_normalization_handles_icmp_and_tcp_modes() {
+        assert_eq!(extract_host_for_icmp("202.96.209.5:53"), "202.96.209.5");
+        assert_eq!(extract_host_for_icmp("221.5.203.98"), "221.5.203.98");
+        assert_eq!(normalize_tcp_target("202.96.209.5"), "202.96.209.5:53");
+        assert_eq!(normalize_tcp_target("202.96.209.5:443"), "202.96.209.5:443");
     }
 }

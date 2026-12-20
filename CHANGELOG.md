@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1 - 2026-12-21
+- Native ICMP Three-Carrier Probing (Fix):
+  - Replace TCPing default with native Rust ICMP Echo (`socket2` raw/dgram socket, no shelling out to `ping`), sending 10 echo requests per carrier at 200ms intervals (2s timeout) with per-carrier ICMP identifiers so concurrent CT/CU/CM probes never cross-talk.
+  - Keep TCPing as an optional configurable mode (`sanwang_mode = "icmp" | "tcp"`).
+  - Separate "probe unavailable / missing `CAP_NET_RAW`" from "100% packet loss": on `EPERM`/`EACCES`, the agent logs a clear startup & probe diagnostic and reports `available: false` with `ct/cu/cm = null` (status page renders `—`, admin panel shows the exact reason, and packet-loss alerts do NOT false-fire).
+- Verified Overseas-Reachable Defaults:
+  - Retain CT `202.96.209.5` (Shanghai AS4812) and CM `211.136.112.50` (Shanghai AS24400); switch CU default from `210.22.70.3` to `221.5.203.98` (Chongqing AS4837 `UNICOM-CQ`, verified reachable via ICMP from overseas nodes). Document double-verification policy (ASN + overseas reachability).
+- Non-Root `CAP_NET_RAW` Permissions:
+  - Add `AmbientCapabilities=CAP_NET_RAW` and `CapabilityBoundingSet=CAP_NET_RAW` to `deploy/nodvanta-agent.service` and `scripts/install-agent.sh` while keeping `User=nodvanta` non-root; document existing-install systemd upgrade and Docker `--cap-add NET_RAW`.
+- Clean Polluted v0.8.0 History:
+  - Add migration `0009_clean_v080_sanwang_history.sql` to remove v0.8.0 TCPing 100%-loss pollution and migrate saved v0.8.0 default targets; add `DELETE /api/v1/sanwang/history` endpoint and admin "清空三网历史" button.
+- Version Unification: Align version to `0.8.1` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, and frontend UI.
+
 ## 0.8.0 - 2026-12-20
 - Three-Carrier Latency & Packet Loss (`三网延迟 + 丢包`):
   - Agent async TCPing loop (`crates/agent/src/main.rs`): runs independently every 60s (concurrently across CT/CU/CM, 10 TCP handshakes per carrier at 200ms intervals, 2s per-probe timeout, immediate disconnect; no ICMP required). Reports 100% packet loss with `avg_ms: null` when all probes fail without blocking telemetry or faking `0ms`.

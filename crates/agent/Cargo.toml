@@ -11,6 +11,7 @@ nodvanta-common = { path = "../common" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url.workspace = true
 serde_json.workspace = true
+socket2 = { version = "0.5", features = ["all"] }
 sysinfo.workspace = true
 tokio.workspace = true
 

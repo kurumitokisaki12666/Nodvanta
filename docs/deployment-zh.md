@@ -1,6 +1,6 @@
-# 部署、升级与备份（0.7.0）
+# 部署、升级与备份（0.8.1）
 
-当前版本 `0.6.0` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、离线防抖告警与多渠道通知、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护），以及移动端优先的毛玻璃公开状态页 `/status`。
+当前版本 `0.8.1` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、三网原生 ICMP/TCP 延迟与丢包探测、离线防抖与三网告警、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护），以及高密度克制深色/浅色/狂三公开状态页 `/status`。
 
 ## 公开状态页与隐私边界（`/status`）
 
@@ -33,6 +33,19 @@ curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/s
            NODVANTA_NODE_ID='my-vps-01' \
            NODVANTA_NODE_TOKEN='paste-the-node-token' sh
 ```
+
+### 已有 Agent 升级开启三网 ICMP 权限（`CAP_NET_RAW`）
+
+`v0.8.1+` 默认使用原生 ICMP Echo 探测三网（不依赖系统 `ping` 命令，仍以非 root 专用用户 `nodvanta` 运行）。新装脚本已自动写入 `CAP_NET_RAW`；**已有节点升级后**执行以下命令补齐权限并重启：
+
+```sh
+sudo mkdir -p /etc/systemd/system/nodvanta-agent.service.d
+printf '[Service]\nAmbientCapabilities=CAP_NET_RAW\nCapabilityBoundingSet=CAP_NET_RAW\n' | \
+  sudo tee /etc/systemd/system/nodvanta-agent.service.d/icmp.conf
+sudo systemctl daemon-reload && sudo systemctl restart nodvanta-agent
+```
+
+若以 Docker 容器运行 Agent，启动参数需加 `--cap-add NET_RAW`。若未授予 `CAP_NET_RAW`，Agent 启动日志会明确提示权限不足，状态页显示「—」且后台标注不可用原因，不会误报 100% 丢包。默认三网目标变更前必须同时验证 **单网 ASN 归属** 与 **境外节点 ICMP 可达性**。
 
 ## 管理员密码重置（无邮件找回）
 

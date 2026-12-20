@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 User=nodvanta
 Group=nodvanta
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
 EnvironmentFile=/etc/nodvanta/agent.env
 ExecStart=/usr/local/bin/nodvanta-agent
 Restart=on-failure

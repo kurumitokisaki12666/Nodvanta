@@ -413,11 +413,21 @@ pub async fn evaluate_all_alerts(
                         return None;
                     }
                     let sw = t.sanwang.as_ref()?;
+                    if !sw.available {
+                        return None;
+                    }
+                    let mode_label = sw.mode.to_ascii_uppercase();
                     let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
                         match metric.as_str() {
-                            "sanwang_ct_latency" => [("电信", sw.ct.as_ref()), ("", None), ("", None)],
-                            "sanwang_cu_latency" => [("联通", sw.cu.as_ref()), ("", None), ("", None)],
-                            "sanwang_cm_latency" => [("移动", sw.cm.as_ref()), ("", None), ("", None)],
+                            "sanwang_ct_latency" => {
+                                [("电信", sw.ct.as_ref()), ("", None), ("", None)]
+                            }
+                            "sanwang_cu_latency" => {
+                                [("联通", sw.cu.as_ref()), ("", None), ("", None)]
+                            }
+                            "sanwang_cm_latency" => {
+                                [("移动", sw.cm.as_ref()), ("", None), ("", None)]
+                            }
                             _ => [
                                 ("电信", sw.ct.as_ref()),
                                 ("联通", sw.cu.as_ref()),
@@ -429,8 +439,8 @@ pub async fn evaluate_all_alerts(
                             if let Some(avg) = stat.avg_ms {
                                 if avg > threshold {
                                     return Some(format!(
-                                        "Node '{}' {} TCPing latency is {:.1}ms (threshold > {:.1}ms).",
-                                        node_id, label, avg, threshold
+                                        "Node '{}' {} {} latency is {:.1}ms (threshold > {:.1}ms).",
+                                        node_id, label, mode_label, avg, threshold
                                     ));
                                 }
                             }
@@ -438,37 +448,45 @@ pub async fn evaluate_all_alerts(
                     }
                     None
                 }),
-                "sanwang_ct_loss"
-                | "sanwang_cu_loss"
-                | "sanwang_cm_loss"
-                | "sanwang_any_loss" => telemetry.as_ref().and_then(|t| {
-                    if *liveness != NodeLiveness::Online {
-                        return None;
-                    }
-                    let sw = t.sanwang.as_ref()?;
-                    let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
-                        match metric.as_str() {
-                            "sanwang_ct_loss" => [("电信", sw.ct.as_ref()), ("", None), ("", None)],
-                            "sanwang_cu_loss" => [("联通", sw.cu.as_ref()), ("", None), ("", None)],
-                            "sanwang_cm_loss" => [("移动", sw.cm.as_ref()), ("", None), ("", None)],
-                            _ => [
-                                ("电信", sw.ct.as_ref()),
-                                ("联通", sw.cu.as_ref()),
-                                ("移动", sw.cm.as_ref()),
-                            ],
-                        };
-                    for (label, stat_opt) in candidates {
-                        if let Some(stat) = stat_opt {
-                            if stat.loss_percent > threshold {
-                                return Some(format!(
-                                    "Node '{}' {} packet loss is {:.1}% (threshold > {:.1}%).",
-                                    node_id, label, stat.loss_percent, threshold
-                                ));
+                "sanwang_ct_loss" | "sanwang_cu_loss" | "sanwang_cm_loss" | "sanwang_any_loss" => {
+                    telemetry.as_ref().and_then(|t| {
+                        if *liveness != NodeLiveness::Online {
+                            return None;
+                        }
+                        let sw = t.sanwang.as_ref()?;
+                        if !sw.available {
+                            return None;
+                        }
+                        let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
+                            match metric.as_str() {
+                                "sanwang_ct_loss" => {
+                                    [("电信", sw.ct.as_ref()), ("", None), ("", None)]
+                                }
+                                "sanwang_cu_loss" => {
+                                    [("联通", sw.cu.as_ref()), ("", None), ("", None)]
+                                }
+                                "sanwang_cm_loss" => {
+                                    [("移动", sw.cm.as_ref()), ("", None), ("", None)]
+                                }
+                                _ => [
+                                    ("电信", sw.ct.as_ref()),
+                                    ("联通", sw.cu.as_ref()),
+                                    ("移动", sw.cm.as_ref()),
+                                ],
+                            };
+                        for (label, stat_opt) in candidates {
+                            if let Some(stat) = stat_opt {
+                                if stat.loss_percent > threshold {
+                                    return Some(format!(
+                                        "Node '{}' {} packet loss is {:.1}% (threshold > {:.1}%).",
+                                        node_id, label, stat.loss_percent, threshold
+                                    ));
+                                }
                             }
                         }
-                    }
-                    None
-                }),
+                        None
+                    })
+                }
                 _ => None,
             };
 

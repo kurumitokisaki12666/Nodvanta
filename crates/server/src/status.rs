@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use nodvanta_common::{
     valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CM_TARGET,
     DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
+    DEFAULT_SANWANG_MODE,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -42,6 +43,8 @@ pub struct PublicSanwang {
     pub ct: Option<PublicSanwangCarrier>,
     pub cu: Option<PublicSanwangCarrier>,
     pub cm: Option<PublicSanwangCarrier>,
+    pub mode: String,
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +215,12 @@ pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfi
     let ct = read_string_setting(db, "sanwang_ct_target", DEFAULT_SANWANG_CT_TARGET).await;
     let cu = read_string_setting(db, "sanwang_cu_target", DEFAULT_SANWANG_CU_TARGET).await;
     let cm = read_string_setting(db, "sanwang_cm_target", DEFAULT_SANWANG_CM_TARGET).await;
+    let raw_mode = read_string_setting(db, "sanwang_mode", DEFAULT_SANWANG_MODE).await;
+    let mode = if raw_mode.eq_ignore_ascii_case("tcp") {
+        "tcp".to_owned()
+    } else {
+        "icmp".to_owned()
+    };
     let interval_sec = read_f64_setting(
         db,
         "sanwang_interval_sec",
@@ -224,6 +233,7 @@ pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfi
         ct,
         cu,
         cm,
+        mode,
         interval_sec,
     }
 }
@@ -549,6 +559,8 @@ pub async fn get_public_status(
                         avg_ms: c.avg_ms,
                         loss_percent: c.loss_percent,
                     }),
+                    mode: sw.mode.clone(),
+                    available: sw.available,
                 })
         } else {
             None

@@ -124,6 +124,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           docker run --rm \
+            --cap-add NET_RAW \
+            --sysctl net.ipv4.ping_group_range="1 0" \
             -v "$PWD/scripts:/scripts:ro" \
             -e NODVANTA_VERSION="$TAG" \
             -e NODVANTA_SERVER="http://127.0.0.1:8080" \
@@ -132,11 +134,22 @@ jobs:
             debian:bookworm-slim \
             sh -eu -c '
               apt-get update -qq
-              apt-get install -y -qq --no-install-recommends ca-certificates curl passwd >/dev/null
+              apt-get install -y -qq --no-install-recommends ca-certificates curl passwd libcap2-bin >/dev/null
               sh /scripts/install-agent.sh
               test -x /usr/local/bin/nodvanta-agent
               test -f /etc/nodvanta/agent.env
               test -f /etc/systemd/system/nodvanta-agent.service
+              grep -q "AmbientCapabilities=CAP_NET_RAW" /etc/systemd/system/nodvanta-agent.service
+              grep -q "CapabilityBoundingSet=CAP_NET_RAW" /etc/systemd/system/nodvanta-agent.service
               test "$(stat -c %a /etc/nodvanta/agent.env)" = "600"
               ls -lh /usr/local/bin/nodvanta-agent
+
+              echo "=== Verify non-root WITHOUT CAP_NET_RAW (ping_group_range=1 0) ==="
+              (timeout 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy /usr/local/bin/nodvanta-agent" 2>&1 || true) | tee /tmp/no_cap.log
+              grep -q "missing CAP_NET_RAW" /tmp/no_cap.log
+
+              echo "=== Verify non-root WITH CAP_NET_RAW (ping_group_range=1 0) ==="
+              setcap cap_net_raw+ep /usr/local/bin/nodvanta-agent
+              (timeout 3 su -s /bin/sh nodvanta -c "NODVANTA_SERVER=http://127.0.0.1:9 NODVANTA_NODE_ID=ci-verify-01 NODVANTA_NODE_TOKEN=dummy /usr/local/bin/nodvanta-agent" 2>&1 || true) | tee /tmp/with_cap.log
+              grep -q "ICMP probe self-check OK" /tmp/with_cap.log
             '

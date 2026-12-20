@@ -227,6 +227,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
         .route("/api/v1/nodes/{id}/metrics", get(metrics::get_node_metrics))
         .route("/api/v1/nodes/{id}/sanwang", get(metrics::get_node_sanwang))
+        .route(
+            "/api/v1/sanwang/history",
+            delete(metrics::clear_sanwang_history),
+        )
         .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
         .route(
             "/api/v1/alerts/rules",
@@ -2869,6 +2873,9 @@ alert_rules: []
                 loss_percent: 10.0,
                 observed_at: now,
             }),
+            mode: "icmp".into(),
+            available: true,
+            error: None,
         });
 
         let hb1 = app
@@ -3026,5 +3033,73 @@ alert_rules: []
             serde_json::from_slice(&to_bytes(pub_hidden.into_body(), 64 * 1024).await.unwrap())
                 .unwrap();
         assert!(pub_hidden_data.nodes[0].sanwang.is_none());
+
+        // Clear sanwang history endpoint removes raw + hourly rows
+        let clear_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sanwang/history")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clear_resp.status(), StatusCode::OK);
+        let hist_after = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes/sw-node/sanwang?range=24h")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let series_after: metrics::SanwangSeries =
+            serde_json::from_slice(&to_bytes(hist_after.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(series_after.ct.is_empty());
+        assert!(series_after.cu.is_empty());
+        assert!(series_after.cm.is_empty());
+
+        // Permission-denied (available: false) must NOT trigger loss alert or fake 100% loss
+        let mut t_perm = telemetry();
+        t_perm.sanwang = Some(nodvanta_common::SanwangTelemetry {
+            ct: None,
+            cu: None,
+            cm: None,
+            mode: "icmp".into(),
+            available: false,
+            error: Some("missing CAP_NET_RAW (permission denied)".into()),
+        });
+        let hb_perm = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/sw-node/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&t_perm).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb_perm.status(), StatusCode::ACCEPTED);
+        alerts::evaluate_all_alerts(&state.db, now2 + chrono::Duration::seconds(10), 30)
+            .await
+            .unwrap();
+        let firing_perm: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM alert_events WHERE metric = 'sanwang_ct_loss' AND status = 'firing'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(firing_perm.0, 0);
     }
 }
