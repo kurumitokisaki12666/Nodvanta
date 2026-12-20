@@ -1,5 +1,7 @@
+pub mod alerts;
 pub mod backup;
 pub mod metrics;
+pub mod notify;
 pub mod security;
 
 use argon2::{
@@ -213,6 +215,37 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
         .route("/api/v1/nodes/{id}/metrics", get(metrics::get_node_metrics))
         .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
+        .route(
+            "/api/v1/alerts/rules",
+            get(alerts::list_rules).post(alerts::create_rule),
+        )
+        .route(
+            "/api/v1/alerts/rules/{id}",
+            put(alerts::update_rule).delete(alerts::delete_rule),
+        )
+        .route("/api/v1/alerts/events", get(alerts::list_events))
+        .route("/api/v1/alerts/summary", get(alerts::alert_summary))
+        .route("/api/v1/alerts/events/{id}/ack", post(alerts::ack_event))
+        .route(
+            "/api/v1/alerts/events/{id}/silence",
+            post(alerts::silence_event),
+        )
+        .route(
+            "/api/v1/notification-channels",
+            get(notify::list_channels).post(notify::create_channel),
+        )
+        .route(
+            "/api/v1/notification-channels/{id}",
+            put(notify::update_channel).delete(notify::delete_channel),
+        )
+        .route(
+            "/api/v1/notification-channels/{id}/test",
+            post(notify::test_channel),
+        )
+        .route(
+            "/api/v1/notification-deliveries",
+            get(notify::list_deliveries),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -314,6 +347,25 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
             interval.tick().await;
             if let Err(err) = metrics::cleanup_expired_metrics(&cleanup_db, Utc::now()).await {
                 tracing::warn!(%err, "failed to clean expired metrics");
+            }
+        }
+    });
+    let alert_db = state.db.clone();
+    let hb_interval = std::env::var("NODVANTA_HEARTBEAT_INTERVAL_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(alerts::DEFAULT_HEARTBEAT_INTERVAL_SEC)
+        .max(5);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            if let Err(err) = alerts::evaluate_all_alerts(&alert_db, Utc::now(), hb_interval).await
+            {
+                tracing::warn!(%err, "failed to evaluate alert rules");
+            }
+            if let Err(err) = notify::retry_failed_deliveries(&alert_db).await {
+                tracing::warn!(%err, "failed to retry notification deliveries");
             }
         }
     });
@@ -699,6 +751,10 @@ async fn delete_node(
         .bind(&id)
         .execute(&state.db)
         .await;
+    let _ = sqlx::query("DELETE FROM node_runtime_state WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
     let _ = record_audit(
         &state.db,
         "admin",
@@ -755,9 +811,11 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
         meta_pairs.push((id.clone(), metadata.clone()));
         parsed_rows.push((id, metadata, payload, seen));
     }
-    let traffic_map = metrics::load_monthly_traffic_map(&state.db, &meta_pairs, Utc::now())
+    let now = Utc::now();
+    let traffic_map = metrics::load_monthly_traffic_map(&state.db, &meta_pairs, now)
         .await
         .unwrap_or_default();
+    let status_map = alerts::load_node_statuses(&state.db).await;
     let nodes = parsed_rows
         .into_iter()
         .map(|(id, metadata, payload, seen)| {
@@ -774,12 +832,24 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
                 })
                 .transpose()?;
             let monthly_traffic = traffic_map.get(&id).cloned();
+            let status = status_map.get(&id).cloned().unwrap_or_else(|| {
+                alerts::evaluate_node_liveness(
+                    alerts::NodeLiveness::Pending,
+                    last_seen.map(|d| d.timestamp()),
+                    now.timestamp(),
+                    alerts::DEFAULT_HEARTBEAT_INTERVAL_SEC,
+                )
+                .0
+                .as_str()
+                .to_owned()
+            });
             Ok(NodeSnapshot {
                 id,
                 metadata,
                 telemetry,
                 last_seen,
                 monthly_traffic,
+                status,
             })
         })
         .collect::<Result<Vec<_>, StatusCode>>()?;
@@ -848,6 +918,7 @@ async fn heartbeat(
     {
         tracing::warn!(node_id = %id, %err, "failed to record telemetry history");
     }
+    let _ = alerts::mark_node_online_on_heartbeat(&state.db, &id, now).await;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1799,5 +1870,212 @@ mod tests {
         assert_eq!(traffic.rx_bytes, 5_000);
         assert_eq!(traffic.tx_bytes, 10_000);
         assert_eq!(traffic.total_bytes, 15_000);
+    }
+
+    #[tokio::test]
+    async fn offline_and_expiry_alerts_fire_recover_and_deliver_webhook() {
+        let received = Arc::new(Mutex::new(Vec::<notify::NotificationMessage>::new()));
+        let recv_clone = received.clone();
+        let webhook_app = Router::new().route(
+            "/hook",
+            post(move |Json(msg): Json<notify::NotificationMessage>| {
+                let recv = recv_clone.clone();
+                async move {
+                    recv.lock().unwrap().push(msg);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hook_addr = listener.local_addr().unwrap();
+        let hook_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, webhook_app).await;
+        });
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let app = router(AppState {
+            db: db.clone(),
+            secure_cookie: true,
+            limiter: Arc::default(),
+        });
+        let (app, cookie, csrf) = login(app).await;
+
+        // Register webhook channel
+        let ch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/notification-channels")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&notify::UpsertChannel {
+                            name: "Local Test Webhook".into(),
+                            kind: "webhook".into(),
+                            config: serde_json::json!({
+                                "url": format!("http://{hook_addr}/hook")
+                            }),
+                            enabled: true,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ch_resp.status(), StatusCode::CREATED);
+
+        // Create offline rule + expiry rule (3 days)
+        for rule in [
+            alerts::UpsertAlertRule {
+                name: "Node Offline".into(),
+                metric: "offline".into(),
+                node_id: None,
+                threshold: 0.0,
+                duration_sec: 0,
+                cooldown_sec: 0,
+                enabled: true,
+            },
+            alerts::UpsertAlertRule {
+                name: "Expiry 3d".into(),
+                metric: "expiry_soon".into(),
+                node_id: None,
+                threshold: 3.0,
+                duration_sec: 0,
+                cooldown_sec: 0,
+                enabled: true,
+            },
+        ] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/alerts/rules")
+                        .header(header::COOKIE, &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(serde_json::to_vec(&rule).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::CREATED);
+        }
+
+        // Create node expiring tomorrow
+        let tomorrow = (Utc::now().date_naive() + chrono::Days::new(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let node_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "alert-vps".into(),
+                            metadata: NodeMetadata {
+                                name: "Alert VPS".into(),
+                                expires_on: Some(tomorrow),
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(node_resp.into_body(), 4096).await.unwrap()).unwrap();
+
+        // Send initial heartbeat
+        let hb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/alert-vps/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb.status(), StatusCode::ACCEPTED);
+
+        // Evaluate 100s later -> node goes offline + expiry_soon fires
+        let later = Utc::now() + Duration::seconds(100);
+        alerts::evaluate_all_alerts(&db, later, 30).await.unwrap();
+
+        {
+            let msgs = received.lock().unwrap();
+            assert!(msgs
+                .iter()
+                .any(|m| m.metric == "offline" && m.status == "firing"));
+            assert!(msgs
+                .iter()
+                .any(|m| m.metric == "expiry_soon" && m.status == "firing"));
+        }
+
+        // Send recovery heartbeat and evaluate -> offline resolves and notifies
+        let hb2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/alert-vps/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb2.status(), StatusCode::ACCEPTED);
+
+        alerts::evaluate_all_alerts(&db, Utc::now(), 30)
+            .await
+            .unwrap();
+
+        {
+            let msgs = received.lock().unwrap();
+            assert!(msgs
+                .iter()
+                .any(|m| m.metric == "offline" && m.status == "resolved"));
+        }
+
+        // Summary reflects 1 active alert (expiry_soon still firing, offline resolved)
+        let sum_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/alerts/summary")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sum: alerts::AlertSummary =
+            serde_json::from_slice(&to_bytes(sum_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(sum.active_count, 1);
+
+        hook_task.abort();
     }
 }

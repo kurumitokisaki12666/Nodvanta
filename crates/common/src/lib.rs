@@ -74,6 +74,8 @@ pub struct NodeSnapshot {
     pub last_seen: Option<DateTime<Utc>>,
     #[serde(default)]
     pub monthly_traffic: Option<MonthlyTrafficSummary>,
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

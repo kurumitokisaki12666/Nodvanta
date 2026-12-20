@@ -1042,12 +1042,14 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "include_dir",
  "mime_guess",
  "nodvanta-common",
  "rand 0.8.8",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -1057,6 +1059,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
