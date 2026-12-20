@@ -468,13 +468,35 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
             }
         }
     });
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = bind_listener(addr).await?;
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
     Ok(())
+}
+
+/// Bind a TCP listener, enabling dual-stack (`IPV6_V6ONLY = false`) when binding `[::]:port`
+/// so both IPv4 and IPv6 agents can connect on Linux, Windows, and macOS.
+async fn bind_listener(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
+    if let SocketAddr::V6(v6) = addr {
+        if v6.ip().is_unspecified() {
+            let sock = socket2::Socket::new(
+                socket2::Domain::IPV6,
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::TCP),
+            )?;
+            sock.set_reuse_address(true)?;
+            let _ = sock.set_only_v6(false);
+            sock.bind(&addr.into())?;
+            sock.listen(1024)?;
+            sock.set_nonblocking(true)?;
+            let std_listener: std::net::TcpListener = sock.into();
+            return Ok(tokio::net::TcpListener::from_std(std_listener)?);
+        }
+    }
+    Ok(tokio::net::TcpListener::bind(addr).await?)
 }
 
 async fn bootstrap_status(
@@ -990,6 +1012,7 @@ async fn batch_delete_nodes(
                 "DELETE FROM node_traffic_monthly WHERE node_id = ?",
                 "DELETE FROM node_traffic_calibration WHERE node_id = ?",
                 "DELETE FROM node_runtime_state WHERE node_id = ?",
+                "DELETE FROM node_ip_state WHERE node_id = ?",
                 "DELETE FROM node_sanwang_raw WHERE node_id = ?",
                 "DELETE FROM node_sanwang_hourly WHERE node_id = ?",
             ] {
@@ -1166,6 +1189,15 @@ async fn heartbeat(
         }
     }
     let _ = alerts::mark_node_online_on_heartbeat(&state.db, &id, now).await;
+    let _ = alerts::check_and_alert_ip_change(
+        &state.db,
+        &id,
+        &metadata.name,
+        data.ipv4.as_deref(),
+        data.ipv6.as_deref(),
+        now,
+    )
+    .await;
     let sanwang_targets = status::load_sanwang_targets_config(&state.db).await;
     Ok((
         StatusCode::ACCEPTED,
@@ -3046,6 +3078,7 @@ alert_rules: []
             mode: "icmp".into(),
             available: true,
             error: None,
+            ..Default::default()
         });
 
         let hb1 = app
@@ -3246,6 +3279,7 @@ alert_rules: []
             mode: "icmp".into(),
             available: false,
             error: Some("missing CAP_NET_RAW (permission denied)".into()),
+            ..Default::default()
         });
         let hb_perm = app
             .clone()
@@ -3411,5 +3445,207 @@ alert_rules: []
         .await
         .unwrap();
         assert!(!next_map.contains_key("cal-node"));
+    }
+
+    #[tokio::test]
+    async fn ipv6_only_node_sanwang_v6_ip_stack_and_ip_change_alert() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let state = AppState {
+            db: db.clone(),
+            secure_cookie: true,
+            limiter: Arc::default(),
+        };
+        let app = router(state.clone()).layer(Extension(PeerIp("::1".into())));
+        let (app, cookie, csrf) = login(app).await;
+
+        // Register a public IPv6-only node
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"id":"v6-only","metadata":{"name":"IPv6 Only VPS","public":true}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(created.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+
+        // Create an ip_change alert rule
+        let rule_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/alerts/rules")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"IP Change","metric":"ip_change","threshold":0,"duration_sec":0,"cooldown_sec":60,"enabled":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rule_resp.status(), StatusCode::CREATED);
+
+        // First heartbeat: IPv6-only + v6 sanwang available, v4 unavailable (no fake 100% loss)
+        let now = Utc::now();
+        let hb1 = Telemetry {
+            hostname: "v6-host".into(),
+            os_name: "Debian 12".into(),
+            cpu_percent: 5.0,
+            memory_total_bytes: 512_000_000,
+            memory_used_bytes: 128_000_000,
+            disk_total_bytes: 10_000_000_000,
+            disk_used_bytes: 2_000_000_000,
+            network_rx_bytes: 1000,
+            network_tx_bytes: 2000,
+            uptime_seconds: 600,
+            observed_at: now,
+            cpu_cores: vec![5.0],
+            load_avg: Some([0.1, 0.1, 0.1]),
+            swap_total_bytes: 0,
+            swap_used_bytes: 0,
+            disks: vec![],
+            network_rx_bps: 100,
+            network_tx_bps: 200,
+            disk_read_bps: 0,
+            disk_write_bps: 0,
+            process_count: 40,
+            temperature_celsius: None,
+            ipv4: None,
+            ipv6: Some("240e:1f:1::100".into()),
+            kernel_version: "6.1.0".into(),
+            arch: "x86_64".into(),
+            agent_version: "1.0.1".into(),
+            containers: vec![],
+            sanwang: Some(nodvanta_common::SanwangTelemetry {
+                ct: None,
+                cu: None,
+                cm: None,
+                ct_v6: Some(nodvanta_common::SanwangCarrierStat {
+                    avg_ms: Some(27.0),
+                    min_ms: Some(26.5),
+                    max_ms: Some(27.5),
+                    loss_percent: 0.0,
+                    target: "240e:1f:1::1".into(),
+                    observed_at: now,
+                }),
+                cu_v6: Some(nodvanta_common::SanwangCarrierStat {
+                    avg_ms: Some(31.0),
+                    min_ms: Some(30.5),
+                    max_ms: Some(31.5),
+                    loss_percent: 0.0,
+                    target: "2408:8663::2".into(),
+                    observed_at: now,
+                }),
+                cm_v6: Some(nodvanta_common::SanwangCarrierStat {
+                    avg_ms: Some(37.0),
+                    min_ms: Some(36.5),
+                    max_ms: Some(37.5),
+                    loss_percent: 0.0,
+                    target: "2409:8088::a".into(),
+                    observed_at: now,
+                }),
+                mode: "icmp".into(),
+                available: false,
+                error: Some("no IPv4 connectivity".into()),
+                v6_available: true,
+                v6_error: None,
+            }),
+        };
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/v6-only/heartbeat")
+                    .header("authorization", format!("Bearer {}", created.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&hb1).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::ACCEPTED);
+
+        // Public status shows ip_stack="ipv6", v6 sanwang metrics, no v4 fake loss, and NEVER leaks full IPv6
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_bytes = to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap();
+        let pub_text = String::from_utf8_lossy(&pub_bytes);
+        assert!(
+            !pub_text.contains("240e:1f:1::100"),
+            "public status must never expose full IPv6 address"
+        );
+        let pub_data: status::PublicStatusResponse = serde_json::from_slice(&pub_bytes).unwrap();
+        assert_eq!(pub_data.nodes[0].ip_stack, "ipv6");
+        let sw = pub_data.nodes[0].sanwang.as_ref().unwrap();
+        assert!(!sw.available);
+        assert!(sw.v6_available);
+        assert!(sw.ct.is_none());
+        assert_eq!(sw.ct_v6.as_ref().unwrap().avg_ms, Some(27.0));
+
+        // Second heartbeat with changed IPv6 triggers ip_change alert + audit log
+        let mut hb2 = hb1.clone();
+        hb2.ipv6 = Some("240e:1f:1::200".into());
+        hb2.observed_at = now + chrono::Duration::seconds(30);
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/v6-only/heartbeat")
+                    .header("authorization", format!("Bearer {}", created.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&hb2).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::ACCEPTED);
+
+        let audit_cnt: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_logs WHERE action = 'node.ip_change' AND target = 'v6-only'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(audit_cnt.0, 1);
+
+        let alert_cnt: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM alert_events WHERE metric = 'ip_change' AND message LIKE '%240e:1f:1::200%'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(alert_cnt.0, 1);
     }
 }

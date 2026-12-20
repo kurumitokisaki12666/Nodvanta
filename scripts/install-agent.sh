@@ -7,6 +7,7 @@ SERVER_URL="${NODVANTA_SERVER:-}"
 NODE_ID="${NODVANTA_NODE_ID:-}"
 NODE_TOKEN="${NODVANTA_NODE_TOKEN:-}"
 INTERVAL="${NODVANTA_INTERVAL_SECONDS:-30}"
+GITHUB_PROXY="${NODVANTA_GITHUB_PROXY:-}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Error: install-agent.sh must be run as root (use sudo)." >&2
@@ -15,6 +16,11 @@ fi
 
 if [ -z "$SERVER_URL" ] || [ -z "$NODE_ID" ] || [ -z "$NODE_TOKEN" ]; then
   echo "Error: NODVANTA_SERVER, NODVANTA_NODE_ID and NODVANTA_NODE_TOKEN must be set." >&2
+  exit 1
+fi
+
+if ! printf '%s' "$SERVER_URL" | grep -Eq '^https?://(\[[0-9A-Fa-f:]+\]|[^/:]+)(:[0-9]+)?(/.*)?$'; then
+  echo "Error: invalid NODVANTA_SERVER URL (for IPv6 literals, use brackets like https://[2001:db8::1]:8443)." >&2
   exit 1
 fi
 
@@ -52,13 +58,17 @@ if [ "$VERSION" = "latest" ]; then
 else
   BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
+if [ -n "$GITHUB_PROXY" ]; then
+  PROXY_CLEAN="$(printf '%s' "$GITHUB_PROXY" | sed 's:/*$::')"
+  BASE_URL="${PROXY_CLEAN}/${BASE_URL}"
+fi
 
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 echo "Downloading ${BINARY} and SHA256SUMS.txt from ${BASE_URL}..."
-curl -fsSL "${BASE_URL}/${BINARY}" -o "${TMPDIR}/${BINARY}"
-curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
+curl -fsSLg "${BASE_URL}/${BINARY}" -o "${TMPDIR}/${BINARY}"
+curl -fsSLg "${BASE_URL}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
 
 EXPECTED="$(awk -v bin="$BINARY" '$2 == bin { print $1 }' "${TMPDIR}/SHA256SUMS.txt")"
 if [ -z "$EXPECTED" ]; then

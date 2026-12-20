@@ -174,6 +174,7 @@ fn validate_rule(input: &UpsertAlertRule) -> Result<(), &'static str> {
             | "disk_high"
             | "traffic_quota"
             | "expiry_soon"
+            | "ip_change"
             | "sanwang_ct_latency"
             | "sanwang_cu_latency"
             | "sanwang_cm_latency"
@@ -229,6 +230,95 @@ pub async fn mark_node_online_on_heartbeat(
     .bind(now.to_rfc3339())
     .execute(db)
     .await?;
+    Ok(())
+}
+
+pub async fn check_and_alert_ip_change(
+    db: &SqlitePool,
+    node_id: &str,
+    node_name: &str,
+    new_ipv4: Option<&str>,
+    new_ipv6: Option<&str>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let clean_v4 = new_ipv4.map(str::trim).filter(|s| !s.is_empty());
+    let clean_v6 = new_ipv6.map(str::trim).filter(|s| !s.is_empty());
+
+    let prev: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT last_ipv4, last_ipv6 FROM node_ip_state WHERE node_id = ?")
+            .bind(node_id)
+            .fetch_optional(db)
+            .await?;
+
+    let mut changes = Vec::new();
+    if let Some((prev_v4, prev_v6)) = &prev {
+        if let (Some(old), Some(cur)) = (prev_v4.as_deref(), clean_v4) {
+            if old != cur {
+                changes.push(format!("IPv4: {old} -> {cur}"));
+            }
+        }
+        if let (Some(old), Some(cur)) = (prev_v6.as_deref(), clean_v6) {
+            if old != cur {
+                changes.push(format!("IPv6: {old} -> {cur}"));
+            }
+        }
+    }
+
+    let next_v4 = clean_v4
+        .map(str::to_owned)
+        .or_else(|| prev.as_ref().and_then(|p| p.0.clone()));
+    let next_v6 = clean_v6
+        .map(str::to_owned)
+        .or_else(|| prev.as_ref().and_then(|p| p.1.clone()));
+
+    sqlx::query(
+        "INSERT INTO node_ip_state(node_id, last_ipv4, last_ipv6, updated_at)
+         VALUES(?, ?, ?, ?)
+         ON CONFLICT(node_id) DO UPDATE SET
+            last_ipv4 = excluded.last_ipv4,
+            last_ipv6 = excluded.last_ipv6,
+            updated_at = excluded.updated_at",
+    )
+    .bind(node_id)
+    .bind(&next_v4)
+    .bind(&next_v6)
+    .bind(now.to_rfc3339())
+    .execute(db)
+    .await?;
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let detail = changes.join(" | ");
+    let _ = crate::record_audit(db, "system", "node.ip_change", node_id, "", &detail).await;
+
+    let rules = sqlx::query_as::<_, (i64, String, Option<String>)>(
+        "SELECT id, name, node_id FROM alert_rules WHERE enabled = 1 AND metric = 'ip_change'",
+    )
+    .fetch_all(db)
+    .await?;
+
+    for (_rule_id, rule_name, rule_node) in rules {
+        if let Some(ref target_node) = rule_node {
+            if !target_node.is_empty() && target_node != node_id {
+                continue;
+            }
+        }
+        let target_key = format!("ip_change:{node_id}:{}", now.timestamp());
+        let label = if node_name.is_empty() {
+            node_id
+        } else {
+            node_name
+        };
+        let _ = trigger_external_alert(
+            db,
+            &rule_name,
+            "ip_change",
+            &target_key,
+            &format!("Node '{label}' ({node_id}) IP changed: {detail}"),
+        )
+        .await;
+    }
     Ok(())
 }
 

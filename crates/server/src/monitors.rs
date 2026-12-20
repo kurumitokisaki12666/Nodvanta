@@ -108,6 +108,24 @@ fn is_private_v4(ip: Ipv4Addr) -> bool {
 
 fn is_private_v6(ip: Ipv6Addr) -> bool {
     let seg = ip.segments();
+    // NAT64 well-known prefix 64:ff9b::/96 wrapping an IPv4 address
+    if seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0
+    {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        if is_private_v4(v4) {
+            return true;
+        }
+    }
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -115,6 +133,12 @@ fn is_private_v6(ip: Ipv6Addr) -> bool {
         || (seg[0] & 0xfe00) == 0xfc00
         // Link-local fe80::/10
         || (seg[0] & 0xffc0) == 0xfe80
+        // Deprecated Site-local fec0::/10
+        || (seg[0] & 0xffc0) == 0xfec0
+        // Documentation 2001:db8::/32
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        // Discard-Only 100::/64
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
 }
 
 pub async fn allow_private_checks(db: &SqlitePool) -> bool {
@@ -321,7 +345,7 @@ async fn run_single_check(
                 }
             };
             let host = match parsed.host_str() {
-                Some(h) => h.to_owned(),
+                Some(h) => h.trim_matches(['[', ']']).to_owned(),
                 None => {
                     return CheckOutcome {
                         ok: false,
@@ -560,15 +584,31 @@ async fn run_single_check(
     }
 }
 
-fn parse_host_port(target: &str, default_port: u16) -> (String, u16) {
+pub fn parse_host_port(target: &str, default_port: u16) -> (String, u16) {
     let trimmed = target
         .trim()
         .trim_start_matches("https://")
         .trim_start_matches("http://");
     let host_port = trimmed.split('/').next().unwrap_or(trimmed);
+    if let Some(rest) = host_port.strip_prefix('[') {
+        if let Some((host, after)) = rest.split_once(']') {
+            if let Some(port_str) = after.strip_prefix(':') {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    return (host.to_owned(), port);
+                }
+            }
+            return (host.to_owned(), default_port);
+        }
+    }
+    // Bare IPv6 (or IPv4) literal without port
+    if host_port.parse::<IpAddr>().is_ok() {
+        return (host_port.to_owned(), default_port);
+    }
     if let Some((h, p)) = host_port.rsplit_once(':') {
-        if let Ok(port) = p.parse::<u16>() {
-            return (h.trim_matches(['[', ']']).to_owned(), port);
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return (h.to_owned(), port);
+            }
         }
     }
     (host_port.trim_matches(['[', ']']).to_owned(), default_port)
@@ -1007,5 +1047,65 @@ mod tests {
             parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
             "2027-06-15 12:00:00"
         );
+    }
+
+    #[test]
+    fn parse_host_port_handles_ipv6_literals_and_brackets() {
+        assert_eq!(
+            parse_host_port("240e:1f:1::1", 443),
+            ("240e:1f:1::1".to_owned(), 443)
+        );
+        assert_eq!(
+            parse_host_port("[240e:1f:1::1]:8443", 443),
+            ("240e:1f:1::1".to_owned(), 8443)
+        );
+        assert_eq!(
+            parse_host_port("[::1]:8080/health", 80),
+            ("::1".to_owned(), 8080)
+        );
+        assert_eq!(parse_host_port("::1", 80), ("::1".to_owned(), 80));
+        assert_eq!(
+            parse_host_port("example.com:8443", 443),
+            ("example.com".to_owned(), 8443)
+        );
+    }
+
+    #[tokio::test]
+    async fn ipv6_ssrf_blocks_loopback_link_local_ula_and_allows_when_opted_in() {
+        for target in [
+            "http://[::1]:8080/health",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+            "http://[fd12:3456::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[64:ff9b::127.0.0.1]/",
+        ] {
+            let outcome = run_single_check("http", target, 2, None, "", 14, false).await;
+            assert!(!outcome.ok, "expected SSRF block for {target}");
+            assert!(
+                outcome.message.contains("SSRF blocked"),
+                "unexpected message for {target}: {}",
+                outcome.message
+            );
+        }
+
+        if let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await {
+            let port = listener.local_addr().unwrap().port();
+            let accept_task = tokio::spawn(async move {
+                let _ = listener.accept().await;
+            });
+            let target = format!("[::1]:{port}");
+            let blocked = run_single_check("tcp", &target, 2, None, "", 14, false).await;
+            assert!(!blocked.ok);
+            assert!(blocked.message.contains("SSRF blocked"));
+
+            let allowed = run_single_check("tcp", &target, 2, None, "", 14, true).await;
+            let _ = accept_task.await;
+            assert!(
+                allowed.ok,
+                "expected IPv6 TCP check to succeed: {}",
+                allowed.message
+            );
+        }
     }
 }

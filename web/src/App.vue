@@ -100,9 +100,14 @@ type Telemetry = {
     ct?: { avg_ms: number | null; loss_percent: number; target: string } | null
     cu?: { avg_ms: number | null; loss_percent: number; target: string } | null
     cm?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    ct_v6?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    cu_v6?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    cm_v6?: { avg_ms: number | null; loss_percent: number; target: string } | null
     mode?: string
     available?: boolean
     error?: string | null
+    v6_available?: boolean
+    v6_error?: string | null
   } | null
 }
 type Node = {
@@ -335,6 +340,14 @@ const isNodeInMaintenance = (node: Node) => {
   if (!until) return false
   const ms = Date.parse(until)
   return !Number.isNaN(ms) && ms > now.value
+}
+const nodeIpStackLabel = (node: Node) => {
+  const v4 = !!node.telemetry?.ipv4
+  const v6 = !!node.telemetry?.ipv6
+  if (v4 && v6) return t('stackDual')
+  if (v4) return t('stackIpv4')
+  if (v6) return t('stackIpv6')
+  return ''
 }
 
 async function openNodeDetail(node: Node) {
@@ -876,7 +889,7 @@ const installScriptCommand = computed(() => {
   if (installOpts.value.iface.trim()) extras.push(`NODVANTA_NET_IFACE='${installOpts.value.iface.trim()}'`)
   if (proxy) extras.push(`NODVANTA_GITHUB_PROXY='${proxy}'`)
   const extraPart = extras.length ? ` ${extras.join(' ')}` : ''
-  return `curl -fsSL ${scriptUrl} | sudo env NODVANTA_SERVER='${window.location.origin}' NODVANTA_NODE_ID='${enrollmentId.value || 'your-node-id'}' NODVANTA_NODE_TOKEN='${createdToken.value}'${extraPart} sh`
+  return `curl -fsSLg ${scriptUrl} | sudo env NODVANTA_SERVER='${window.location.origin}' NODVANTA_NODE_ID='${enrollmentId.value || 'your-node-id'}' NODVANTA_NODE_TOKEN='${createdToken.value}'${extraPart} sh`
 })
 
 const binaryRunCommand = computed(
@@ -1414,16 +1427,20 @@ onMounted(() => {
                     <td class="clickable-cell" @click="openNodeDetail(node)">
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
+                        <small v-if="nodeIpStackLabel(node)"> · {{ nodeIpStackLabel(node) }}</small>
                         <small v-if="isNodeInMaintenance(node)" class="warn"> · {{ t('inMaintenance') }}</small>
                         <small>
                           {{ node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
                         </small>
-                        <small v-if="node.telemetry?.sanwang?.available === false" class="red">
+                        <small v-if="node.telemetry?.sanwang?.available === false && !node.telemetry?.sanwang?.v6_available" class="red">
                           {{ t('sanwangShortUnavailable', { reason: node.telemetry.sanwang.error || t('sanwangShortMissingCap') }) }}
                         </small>
                         <small v-else-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
-                          {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
+                          IPv4 · {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
+                        </small>
+                        <small v-if="node.telemetry?.sanwang?.v6_available && (node.telemetry.sanwang.ct_v6 || node.telemetry.sanwang.cu_v6 || node.telemetry.sanwang.cm_v6)">
+                          IPv6 · {{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct_v6) }} · {{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu_v6) }} · {{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm_v6) }}
                         </small>
                       </span>
                     </td>

@@ -82,6 +82,9 @@ const probeSettings = ref({
   sanwang_ct_target: '202.96.209.5',
   sanwang_cu_target: '221.5.203.98',
   sanwang_cm_target: '211.136.112.50',
+  sanwang_ct_v6_target: '240e:1f:1::1',
+  sanwang_cu_v6_target: '2408:8663::2',
+  sanwang_cm_v6_target: '2409:8088::a',
   sanwang_interval_sec: '60',
   disk_warn_percent: '80',
   disk_danger_percent: '90',
@@ -119,6 +122,9 @@ async function loadAll() {
       sanwang_ct_target: settings.value.sanwang_ct_target || '202.96.209.5',
       sanwang_cu_target: settings.value.sanwang_cu_target || '221.5.203.98',
       sanwang_cm_target: settings.value.sanwang_cm_target || '211.136.112.50',
+      sanwang_ct_v6_target: settings.value.sanwang_ct_v6_target || '240e:1f:1::1',
+      sanwang_cu_v6_target: settings.value.sanwang_cu_v6_target || '2408:8663::2',
+      sanwang_cm_v6_target: settings.value.sanwang_cm_v6_target || '2409:8088::a',
       sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
       disk_warn_percent: settings.value.disk_warn_percent || '80',
       disk_danger_percent: settings.value.disk_danger_percent || '90',
@@ -370,6 +376,9 @@ onMounted(() => {
         <label>{{ t('targetCtLabel') }}<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" /></label>
         <label>{{ t('targetCuLabel') }}<input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" /></label>
         <label>{{ t('targetCmLabel') }}<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" /></label>
+        <label>{{ t('targetCtV6Label') }}<input v-model="probeSettings.sanwang_ct_v6_target" placeholder="240e:1f:1::1" /></label>
+        <label>{{ t('targetCuV6Label') }}<input v-model="probeSettings.sanwang_cu_v6_target" placeholder="2408:8663::2" /></label>
+        <label>{{ t('targetCmV6Label') }}<input v-model="probeSettings.sanwang_cm_v6_target" placeholder="2409:8088::a" /></label>
         <label>{{ t('probeIntervalLabel') }}<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
         <label>{{ t('diskWarnLabel') }}<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
         <label>{{ t('diskDangerLabel') }}<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>

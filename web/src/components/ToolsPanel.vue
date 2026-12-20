@@ -9,6 +9,7 @@ type RouteTrace = { id: number; target: string; tool: string; available: boolean
 type IpQuality = {
   checked_at: string
   ip: string
+  ipv6?: string
   asn: string
   org: string
   country: string
@@ -253,7 +254,7 @@ onMounted(() => {
     </div>
     <div v-if="ipResult" class="incident-card">
       <p>
-        <strong>IP:</strong> {{ ipResult.ip }} · <strong>ASN:</strong> {{ ipResult.asn }} ({{ ipResult.org }}) ·
+        <strong>IP:</strong> {{ ipResult.ip }} · <strong>{{ t('labelIpv6') }}:</strong> {{ ipResult.ipv6 && ipResult.ipv6 !== 'unavailable' ? ipResult.ipv6 : t('ipUnavailable') }} · <strong>ASN:</strong> {{ ipResult.asn }} ({{ ipResult.org }}) ·
         <strong>{{ t('ipGeoLabel') }}:</strong> {{ ipResult.country }} / {{ ipResult.city }}
       </p>
       <p>

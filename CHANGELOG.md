@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 - 2026-12-21
+- Full IPv6 Support (`IPv6 全面支持`):
+  - **Dual-Stack Server & IPv6-Only Agent Connectivity**: `nodvanta-server` enables dual-stack (`IPV6_V6ONLY = false`) when `NODVANTA_BIND=[::]:8080` is configured (default `127.0.0.1:8080` unchanged); `install-agent.sh` validates bracketed IPv6 server URLs (`https://[2001:db8::1]:8443`), passes `curl -g` (globoff), and supports `NODVANTA_GITHUB_PROXY` for IPv6-only hosts reaching GitHub Releases.
+  - **Native ICMPv6 Three-Carrier Probing**: Add native Rust ICMPv6 Echo (`socket2` `Domain::IPV6` + `Protocol::ICMPV6`, type 128/129) alongside IPv4 probing with double-verified single-carrier regional defaults (`240e:1f:1::1` CT Guangdong AS58543, `2408:8663::2` CU Chongqing AS4837, `2409:8088::a` CM Henan AS24445). Nodes without IPv6 (or IPv4) report `v6_available = false` (rendered as `—`) instead of fabricating 100% packet loss; permission-denied (`CAP_NET_RAW`) remains cleanly separated from packet loss.
+  - **Service Checks IPv6 & SSRF Hardening**: Fix `parse_host_port` and HTTP host stripping for bare and bracketed IPv6 literals (`240e:1f:1::1`, `[::1]:8080`); harden `is_private_v6` to also block `fec0::/10`, `2001:db8::/32`, `100::/64`, and NAT64 `64:ff9b::/96` wrapping private IPv4.
+  - **Node Stack Badges & IP Change Alert**: Display `双栈` / `仅IPv4` / `仅IPv6` stack badges in both admin fleet and `/status` (public status never exposes full IPv4/IPv6 addresses); add migration `0012_ipv6_support.sql` (`node_ip_state`) and `ip_change` alert rule firing on both IPv4 and IPv6 changes.
+  - **Tools IPv6**: Pass `-6` to `mtr` / `traceroute` / `tracert` (with `traceroute6` fallback) for IPv6 route trace targets; report IPv6 egress in IP Quality checks (`无 IPv6 出口` when unavailable).
+  - **Docs & Version Unification**: Add IPv6-only onboarding guide and Nginx/Caddy dual-stack reverse proxy examples to `docs/deployment-zh.md`; align version to `1.0.1` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.0 - 2026-12-21
 - Traffic Calibration & Quota UX (`流量矫正`):
   - Add migration `0011_traffic_calibration_and_ledger.sql` (`node_traffic_calibration`) and `PUT /api/v1/nodes/{id}/traffic-calibration` with audit logging (`node.traffic_calibration`).

@@ -38,14 +38,24 @@ pub struct MonthlyTrafficSummary {
 
 /// Default three-carrier targets (Node -> Mainland China).
 /// Policy: Every default target MUST be double-verified before changing:
-///   1) Authoritative single-carrier ASN / APNIC RDAP ownership (never Anycast DNS)
-///   2) Verified ICMP reachability from overseas (non-Mainland China) nodes.
+///   1) Authoritative single-carrier ASN / APNIC RDAP / RIPEstat ownership (never Anycast DNS)
+///   2) Verified ICMP / ICMPv6 reachability from overseas (non-Mainland China) nodes.
+///
+/// IPv4:
 /// - CT: 202.96.209.5   (AS4812 CHINANET-SH, Shanghai, ~31ms 0% loss from HK)
 /// - CU: 221.5.203.98   (AS4837 UNICOM-CQ, Chongqing, ~31ms 0% loss from HK)
 /// - CM: 211.136.112.50 (AS24400 CMNET-shanghai, Shanghai, ~60ms 0% loss from HK)
+///
+/// IPv6 (verified via RIPEstat BGP prefix-overview + live ICMPv6):
+/// - CT v6: 240e:1f:1::1   (AS58543 CHINATELECOM-Guangdong-IDC, Guangdong, ~27ms 0% loss)
+/// - CU v6: 2408:8663::2   (AS4837 CHINA169-Backbone, Chongqing, ~31ms 0% loss)
+/// - CM v6: 2409:8088::a   (AS24445 CMNET-V4henan-AS-AP, Henan, ~37ms 0% loss)
 pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.209.5";
 pub const DEFAULT_SANWANG_CU_TARGET: &str = "221.5.203.98";
 pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.112.50";
+pub const DEFAULT_SANWANG_CT_V6_TARGET: &str = "240e:1f:1::1";
+pub const DEFAULT_SANWANG_CU_V6_TARGET: &str = "2408:8663::2";
+pub const DEFAULT_SANWANG_CM_V6_TARGET: &str = "2409:8088::a";
 pub const DEFAULT_SANWANG_MODE: &str = "icmp";
 pub const DEFAULT_SANWANG_INTERVAL_SEC: u64 = 60;
 
@@ -67,17 +77,37 @@ fn default_true_bool() -> bool {
     true
 }
 
+fn default_ct_v6_target() -> String {
+    DEFAULT_SANWANG_CT_V6_TARGET.to_owned()
+}
+fn default_cu_v6_target() -> String {
+    DEFAULT_SANWANG_CU_V6_TARGET.to_owned()
+}
+fn default_cm_v6_target() -> String {
+    DEFAULT_SANWANG_CM_V6_TARGET.to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SanwangTelemetry {
     pub ct: Option<SanwangCarrierStat>,
     pub cu: Option<SanwangCarrierStat>,
     pub cm: Option<SanwangCarrierStat>,
+    #[serde(default)]
+    pub ct_v6: Option<SanwangCarrierStat>,
+    #[serde(default)]
+    pub cu_v6: Option<SanwangCarrierStat>,
+    #[serde(default)]
+    pub cm_v6: Option<SanwangCarrierStat>,
     #[serde(default = "default_sanwang_mode")]
     pub mode: String,
     #[serde(default = "default_true_bool")]
     pub available: bool,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub v6_available: bool,
+    #[serde(default)]
+    pub v6_error: Option<String>,
 }
 
 impl Default for SanwangTelemetry {
@@ -86,9 +116,14 @@ impl Default for SanwangTelemetry {
             ct: None,
             cu: None,
             cm: None,
+            ct_v6: None,
+            cu_v6: None,
+            cm_v6: None,
             mode: default_sanwang_mode(),
             available: true,
             error: None,
+            v6_available: false,
+            v6_error: None,
         }
     }
 }
@@ -98,6 +133,12 @@ pub struct SanwangTargetsConfig {
     pub ct: String,
     pub cu: String,
     pub cm: String,
+    #[serde(default = "default_ct_v6_target")]
+    pub ct_v6: String,
+    #[serde(default = "default_cu_v6_target")]
+    pub cu_v6: String,
+    #[serde(default = "default_cm_v6_target")]
+    pub cm_v6: String,
     #[serde(default = "default_sanwang_mode")]
     pub mode: String,
     #[serde(default = "default_sanwang_interval")]
@@ -114,6 +155,9 @@ impl Default for SanwangTargetsConfig {
             ct: DEFAULT_SANWANG_CT_TARGET.to_owned(),
             cu: DEFAULT_SANWANG_CU_TARGET.to_owned(),
             cm: DEFAULT_SANWANG_CM_TARGET.to_owned(),
+            ct_v6: DEFAULT_SANWANG_CT_V6_TARGET.to_owned(),
+            cu_v6: DEFAULT_SANWANG_CU_V6_TARGET.to_owned(),
+            cm_v6: DEFAULT_SANWANG_CM_V6_TARGET.to_owned(),
             mode: default_sanwang_mode(),
             interval_sec: DEFAULT_SANWANG_INTERVAL_SEC,
         }

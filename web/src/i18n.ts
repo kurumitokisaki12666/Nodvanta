@@ -28,9 +28,9 @@ const zh = {
   copy: '复制',
   copied: '已复制到剪贴板。',
   clipboardUnavailable: '无法访问剪贴板，请手动选中复制。',
-  footerAdmin: '© 2026 Nodvanta v1.0.0',
+  footerAdmin: '© 2026 Nodvanta v1.0.1',
   footerSessionConnected: '安全会话 · 接口已连接',
-  footerStatusVersion: 'Nodvanta v1.0.0',
+  footerStatusVersion: 'Nodvanta v1.0.1',
 
   // Auth / Login
   loginHint: '登录以管理服务器探针、检测任务与告警规则。',
@@ -571,6 +571,19 @@ const zh = {
   auditBackupImport: '导入配置备份',
   auditApiTokenCreate: '创建只读令牌',
   auditApiTokenDelete: '吊销只读令牌',
+  auditNodeIpChange: '节点 IP 变更',
+  auditSystemActor: '系统',
+  stackDual: '双栈',
+  stackIpv4: '仅IPv4',
+  stackIpv6: '仅IPv6',
+  labelIpv4: 'IPv4',
+  labelIpv6: 'IPv6',
+  targetCtV6Label: '电信 IPv6 目标（默认 240e:1f:1::1 · 广东）',
+  targetCuV6Label: '联通 IPv6 目标（默认 2408:8663::2 · 重庆）',
+  targetCmV6Label: '移动 IPv6 目标（默认 2409:8088::a · 河南）',
+  metricIpChange: '出口 IP 变更（IPv4/IPv6）',
+  ipUnavailable: '无 IPv6 出口',
+  sanwangV6Unavailable: 'IPv6 三网不可用：{reason}',
 
   // v1.0.0 Valuation, Calibration, Ledger & Ops
   cycleMonthly: '月付',
@@ -721,9 +734,9 @@ const en: Record<MessageKey, string> = {
   copy: 'Copy',
   copied: 'Copied to clipboard.',
   clipboardUnavailable: 'Clipboard access is unavailable; select and copy manually.',
-  footerAdmin: '© 2026 Nodvanta v1.0.0',
+  footerAdmin: '© 2026 Nodvanta v1.0.1',
   footerSessionConnected: 'SECURE SESSION · API CONNECTED',
-  footerStatusVersion: 'Nodvanta v1.0.0',
+  footerStatusVersion: 'Nodvanta v1.0.1',
 
   loginHint: 'Sign in to manage registered probes, service checks, and alert rules.',
   username: 'Username',
@@ -1252,6 +1265,19 @@ const en: Record<MessageKey, string> = {
   auditApiTokenDelete: 'API token revoked',
 
   cycleMonthly: 'Monthly',
+  auditNodeIpChange: 'Node IP Changed',
+  auditSystemActor: 'System',
+  stackDual: 'Dual-stack',
+  stackIpv4: 'IPv4 only',
+  stackIpv6: 'IPv6 only',
+  labelIpv4: 'IPv4',
+  labelIpv6: 'IPv6',
+  targetCtV6Label: 'CT IPv6 target (default 240e:1f:1::1 · GD)',
+  targetCuV6Label: 'CU IPv6 target (default 2408:8663::2 · CQ)',
+  targetCmV6Label: 'CM IPv6 target (default 2409:8088::a · HA)',
+  metricIpChange: 'IP change (IPv4/IPv6)',
+  ipUnavailable: 'Unavailable',
+  sanwangV6Unavailable: 'IPv6 carrier probe unavailable: {reason}',
   cycleQuarterly: 'Quarterly',
   cycleSemiannual: 'Semi-annual',
   cycleYearly: 'Yearly',
@@ -1475,6 +1501,7 @@ export function translateMetric(lang: Lang, metric: string): string {
     disk_high: 'metricDiskHigh',
     traffic_quota: 'metricTrafficQuota',
     expiry_soon: 'metricExpirySoon',
+    ip_change: 'metricIpChange',
     sanwang_any_loss: 'metricSanwangAnyLoss',
     sanwang_any_latency: 'metricSanwangAnyLatency',
     sanwang_ct_loss: 'metricSanwangCtLoss',
@@ -1524,6 +1551,7 @@ export function translateAuditAction(lang: Lang, action: string): string {
     'node.batch_delete': 'auditNodeBatchDelete',
     'node.token_rotate': 'auditNodeTokenRotate',
     'node.traffic_calibration': 'auditNodeTrafficCal',
+    'node.ip_change': 'auditNodeIpChange',
     'settings.update': 'auditSettingsUpdate',
     'incident.create': 'auditIncidentCreate',
     'sanwang.history_clear': 'auditSanwangClear',
@@ -1540,6 +1568,7 @@ export function translateAuditActor(lang: Lang, actor: string): string {
   if (actor === 'admin') return translate(lang, 'auditAdminActor')
   if (actor === 'anonymous') return translate(lang, 'auditAnonActor')
   if (actor === 'cli') return translate(lang, 'auditCliActor')
+  if (actor === 'system') return translate(lang, 'auditSystemActor')
   return actor || '—'
 }
 

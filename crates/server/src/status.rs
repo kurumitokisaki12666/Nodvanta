@@ -7,7 +7,8 @@ use axum::{
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use nodvanta_common::{
     valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CM_TARGET,
-    DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
+    DEFAULT_SANWANG_CM_V6_TARGET, DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CT_V6_TARGET,
+    DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_CU_V6_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
     DEFAULT_SANWANG_MODE,
 };
 use serde::{Deserialize, Serialize};
@@ -67,8 +68,16 @@ pub struct PublicSanwang {
     pub ct: Option<PublicSanwangCarrier>,
     pub cu: Option<PublicSanwangCarrier>,
     pub cm: Option<PublicSanwangCarrier>,
+    #[serde(default)]
+    pub ct_v6: Option<PublicSanwangCarrier>,
+    #[serde(default)]
+    pub cu_v6: Option<PublicSanwangCarrier>,
+    #[serde(default)]
+    pub cm_v6: Option<PublicSanwangCarrier>,
     pub mode: String,
     pub available: bool,
+    #[serde(default)]
+    pub v6_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +127,8 @@ pub struct PublicNode {
     pub os_name: Option<String>,
     pub arch: Option<String>,
     pub sanwang: Option<PublicSanwang>,
+    #[serde(default)]
+    pub ip_stack: String,
     #[serde(default)]
     pub valuation: Option<NodeValuation>,
     #[serde(default)]
@@ -377,6 +388,9 @@ pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfi
     let ct = read_string_setting(db, "sanwang_ct_target", DEFAULT_SANWANG_CT_TARGET).await;
     let cu = read_string_setting(db, "sanwang_cu_target", DEFAULT_SANWANG_CU_TARGET).await;
     let cm = read_string_setting(db, "sanwang_cm_target", DEFAULT_SANWANG_CM_TARGET).await;
+    let ct_v6 = read_string_setting(db, "sanwang_ct_v6_target", DEFAULT_SANWANG_CT_V6_TARGET).await;
+    let cu_v6 = read_string_setting(db, "sanwang_cu_v6_target", DEFAULT_SANWANG_CU_V6_TARGET).await;
+    let cm_v6 = read_string_setting(db, "sanwang_cm_v6_target", DEFAULT_SANWANG_CM_V6_TARGET).await;
     let raw_mode = read_string_setting(db, "sanwang_mode", DEFAULT_SANWANG_MODE).await;
     let mode = if raw_mode.eq_ignore_ascii_case("tcp") {
         "tcp".to_owned()
@@ -395,6 +409,9 @@ pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfi
         ct,
         cu,
         cm,
+        ct_v6,
+        cu_v6,
+        cm_v6,
         mode,
         interval_sec,
     }
@@ -842,12 +859,39 @@ pub async fn get_public_status(
                         avg_ms: c.avg_ms,
                         loss_percent: c.loss_percent,
                     }),
+                    ct_v6: sw.ct_v6.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
+                    cu_v6: sw.cu_v6.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
+                    cm_v6: sw.cm_v6.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
                     mode: sw.mode.clone(),
                     available: sw.available,
+                    v6_available: sw.v6_available,
                 })
         } else {
             None
         };
+
+        let ip_stack = match telemetry.as_ref() {
+            Some(t) => match (
+                t.ipv4.as_deref().is_some_and(|s| !s.is_empty()),
+                t.ipv6.as_deref().is_some_and(|s| !s.is_empty()),
+            ) {
+                (true, true) => "dual",
+                (true, false) => "ipv4",
+                (false, true) => "ipv6",
+                (false, false) => "unknown",
+            },
+            None => "unknown",
+        }
+        .to_owned();
 
         let sparkline = load_node_sparkline_1h(&state.db, &id, now_ts).await;
 
@@ -897,6 +941,7 @@ pub async fn get_public_status(
             os_name,
             arch,
             sanwang,
+            ip_stack,
             valuation: if show_expiry { valuation } else { None },
             in_maintenance,
             sparkline,

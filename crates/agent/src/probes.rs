@@ -39,10 +39,21 @@ async fn run(j: &Job, c: &Client) -> anyhow::Result<bool> {
             }
             String::from_utf8_lossy(&body).contains(&j.keyword)
         }
-        "dns" => lookup_host((target.as_str(), 0)).await?.next().is_some(),
-        "tcp" => TcpStream::connect(target).await.is_ok(),
+        "dns" => lookup_host((super::extract_host_for_icmp(target), 0))
+            .await?
+            .next()
+            .is_some(),
+        "tcp" => TcpStream::connect(super::normalize_tcp_target(target))
+            .await
+            .is_ok(),
         "ping" => {
-            matches!(super::probe_carrier_icmp(target.clone(),4).await,Ok(Some(stat)) if stat.loss_percent<100.0)
+            let host = super::extract_host_for_icmp(target);
+            let res = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+                super::probe_carrier_icmpv6(target.clone(), 8).await
+            } else {
+                super::probe_carrier_icmp(target.clone(), 4).await
+            };
+            matches!(res, Ok(Some(stat)) if stat.loss_percent < 100.0)
         }
         _ => false,
     })

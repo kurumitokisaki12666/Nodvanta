@@ -49,8 +49,12 @@ type PublicSanwang = {
   ct: PublicSanwangCarrier | null
   cu: PublicSanwangCarrier | null
   cm: PublicSanwangCarrier | null
+  ct_v6?: PublicSanwangCarrier | null
+  cu_v6?: PublicSanwangCarrier | null
+  cm_v6?: PublicSanwangCarrier | null
   mode?: string
   available?: boolean
+  v6_available?: boolean
 }
 
 type PublicThresholds = {
@@ -75,6 +79,9 @@ type SanwangSeries = {
   ct: SanwangPoint[]
   cu: SanwangPoint[]
   cm: SanwangPoint[]
+  ct_v6?: SanwangPoint[]
+  cu_v6?: SanwangPoint[]
+  cm_v6?: SanwangPoint[]
 }
 
 type SparkPoint = {
@@ -111,6 +118,7 @@ type PublicNode = {
   os_name: string | null
   arch: string | null
   sanwang: PublicSanwang | null
+  ip_stack?: string
   valuation?: NodeValuation | null
   in_maintenance?: boolean
   kernel?: string
@@ -271,7 +279,26 @@ const charts = computed(() =>
 const isZh = computed(() => props.lang === 'zh')
 
 const mapVisible = ref(false)
+const sanwangIpVer = ref<'v4' | 'v6'>('v4')
 const themeLabel = computed(() => translateThemeName(props.lang, props.theme))
+
+function stackBadge(stack?: string): string {
+  if (stack === 'dual') return t('stackDual')
+  if (stack === 'ipv4') return t('stackIpv4')
+  if (stack === 'ipv6') return t('stackIpv6')
+  return ''
+}
+
+function activeCarrier(n: PublicNode, key: 'ct' | 'cu' | 'cm'): PublicSanwangCarrier | null {
+  const sw = n.sanwang
+  if (!sw) return null
+  if (sanwangIpVer.value === 'v6') {
+    if (!sw.v6_available) return null
+    return sw[`${key}_v6`] ?? null
+  }
+  if (sw.available === false) return null
+  return sw[key] ?? null
+}
 
 function anomalyRank(n: PublicNode): number {
   const th = thresholds.value
@@ -371,8 +398,12 @@ const activeSanwangMode = computed(() => {
 
 function buildSanwangChart(series: SanwangSeries | undefined) {
   if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
+  const useV6 = sanwangIpVer.value === 'v6'
+  const ctArr = useV6 ? (series.ct_v6 ?? []) : series.ct
+  const cuArr = useV6 ? (series.cu_v6 ?? []) : series.cu
+  const cmArr = useV6 ? (series.cm_v6 ?? []) : series.cm
   const tsSet = new Set<number>()
-  for (const p of [...series.ct, ...series.cu, ...series.cm]) tsSet.add(p.ts)
+  for (const p of [...ctArr, ...cuArr, ...cmArr]) tsSet.add(p.ts)
   const timestamps = Array.from(tsSet).sort((a, b) => a - b)
   const pickVal = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
     const map = new Map<number, number | null>()
@@ -385,14 +416,14 @@ function buildSanwangChart(series: SanwangSeries | undefined) {
   return {
     timestamps,
     latencySeries: [
-      { label: t('carrierCtMs'), color: '#22c55e', values: pickVal(series.ct, 'avg_ms') },
-      { label: t('carrierCuMs'), color: '#60a5fa', values: pickVal(series.cu, 'avg_ms') },
-      { label: t('carrierCmMs'), color: '#f59e0b', values: pickVal(series.cm, 'avg_ms') },
+      { label: t('carrierCtMs'), color: '#22c55e', values: pickVal(ctArr, 'avg_ms') },
+      { label: t('carrierCuMs'), color: '#60a5fa', values: pickVal(cuArr, 'avg_ms') },
+      { label: t('carrierCmMs'), color: '#f59e0b', values: pickVal(cmArr, 'avg_ms') },
     ],
     lossSeries: [
-      { label: t('carrierCtLoss'), color: '#22c55e', values: pickVal(series.ct, 'loss_percent') },
-      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickVal(series.cu, 'loss_percent') },
-      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickVal(series.cm, 'loss_percent') },
+      { label: t('carrierCtLoss'), color: '#22c55e', values: pickVal(ctArr, 'loss_percent') },
+      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickVal(cuArr, 'loss_percent') },
+      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickVal(cmArr, 'loss_percent') },
     ],
   }
 }
@@ -563,8 +594,10 @@ onUnmounted(() => {
         <section class="fleet">
           <div class="fleet-head">
             <h2>{{ t('statusNodesHeading') }}</h2>
-            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }}</span>
+            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }} · {{ sanwangIpVer === 'v6' ? 'IPv6' : 'IPv4' }}</span>
             <nav>
+              <button :aria-pressed="sanwangIpVer === 'v4'" @click="sanwangIpVer = 'v4'">{{ t('labelIpv4') }}</button>
+              <button :aria-pressed="sanwangIpVer === 'v6'" @click="sanwangIpVer = 'v6'">{{ t('labelIpv6') }}</button>
               <button :aria-pressed="!mapVisible" @click="mapVisible = false">{{ t('statusListBtn') }}</button>
               <button :aria-pressed="mapVisible" @click="mapVisible = true">{{ t('statusMapBtn') }}</button>
             </nav>
@@ -593,7 +626,7 @@ onUnmounted(() => {
                   >{{ n.name }}</strong
                 >
                 <small>{{
-                  [n.region, n.provider, n.group_name, n.in_maintenance ? t('inMaintenance') : ''].filter(Boolean).join(' · ') || statusText(n.status)
+                  [n.region, n.provider, n.group_name, stackBadge(n.ip_stack), n.in_maintenance ? t('inMaintenance') : ''].filter(Boolean).join(' · ') || statusText(n.status)
                 }}</small>
               </span>
               <span v-for="m in pairs(n)" :key="m.name" class="reading" :class="m.level">
@@ -631,12 +664,12 @@ onUnmounted(() => {
               <span class="carriers">
                 <span v-for="key in carriers" :key="key">
                   <small>{{ carrierName(key) }}</small>
-                  <template v-if="n.sanwang?.available !== false && n.sanwang?.[key]">
-                    <b :class="latencyClass(n.sanwang[key]?.avg_ms)"
-                      ><Quantity :value="fmtLatency(n.sanwang[key]?.avg_ms)"
+                  <template v-if="activeCarrier(n, key)">
+                    <b :class="latencyClass(activeCarrier(n, key)?.avg_ms)"
+                      ><Quantity :value="fmtLatency(activeCarrier(n, key)?.avg_ms)"
                     /></b>
-                    <small :class="lossClass(n.sanwang[key]?.loss_percent)">{{
-                      fmtLoss(n.sanwang[key]?.loss_percent)
+                    <small :class="lossClass(activeCarrier(n, key)?.loss_percent)">{{
+                      fmtLoss(activeCarrier(n, key)?.loss_percent)
                     }}</small>
                   </template>
                   <b v-else>—</b>

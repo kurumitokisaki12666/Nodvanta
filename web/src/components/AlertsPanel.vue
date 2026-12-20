@@ -329,6 +329,7 @@ onMounted(() => {
             <option value="disk_high">{{ t('metricDiskHigh') }}</option>
             <option value="traffic_quota">{{ t('metricTrafficQuota') }}</option>
             <option value="expiry_soon">{{ t('metricExpirySoon') }}</option>
+            <option value="ip_change">{{ t('metricIpChange') }}</option>
             <option value="sanwang_any_loss">{{ t('metricSanwangAnyLoss') }}</option>
             <option value="sanwang_any_latency">{{ t('metricSanwangAnyLatency') }}</option>
             <option value="sanwang_ct_loss">{{ t('metricSanwangCtLoss') }}</option>

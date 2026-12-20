@@ -1,8 +1,8 @@
-# 部署、升级与备份（1.0.0）
+# 部署、升级与备份（1.0.1）
 
 升级前请阅读 [0.9.0 密钥备份、TOTP 与配置](status-0.9.0.md)。
 
-当前版本 `1.0.0` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码/反代真实 IP 提取）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、三网原生 ICMP/TCP 延迟与丢包探测、本周期流量矫正与配额预测、剩余价值与资产账本（手动汇率/交易折算/续费日历/流量池/成本建议）、离线防抖与维护窗口抑制告警、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护与 CSV 导出），以及高密度克制深色/浅色/狂三公开状态页 `/status`。
+当前版本 `1.0.1` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码/反代真实 IP 提取）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、双栈（IPv4/IPv6）三网原生 ICMP/ICMPv6/TCP 延迟与丢包探测、本周期流量矫正与配额预测、剩余价值与资产账本（手动汇率/交易折算/续费日历/流量池/成本建议）、离线防抖/出口 IP 变更告警与维护窗口抑制、HTTP/TCP/Ping/DNS/SSL 服务检测（含 IPv4/IPv6 SSRF 防护与 CSV 导出），以及高密度克制深色/浅色/狂三公开状态页 `/status`。
 
 ## 公开状态页与隐私边界（`/status`）
 
@@ -97,13 +97,63 @@ cargo build --locked --release -p nodvanta-server -p nodvanta-agent
 
 默认监听 loopback。正式访问必须使用可信 HTTPS 反代，将同一域名的所有请求转发到 `127.0.0.1:8080`，并启用 `NODVANTA_SECURE_COOKIE=true`。不要公开裸 HTTP 端口。Secure Cookie 在 HTTP 页面不会发送，因此容器示例不能通过裸 HTTP 完成登录。
 
-例如 Caddy 配置（域名必须替换为自己的真实域名，并配置 DNS）：
+例如 Caddy 双栈（IPv4 + IPv6）反代配置（Caddy 默认监听 `0.0.0.0` 与 `[::]`，域名需同时配置 A 与 AAAA 记录）：
 
 ```caddyfile
 monitor.example.org {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+    }
 }
 ```
+
+Nginx 双栈反代示例：
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name monitor.example.org;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name monitor.example.org;
+
+    ssl_certificate     /etc/letsencrypt/live/monitor.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.example.org/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+### 面板双栈直听与 IPv6-only 节点接入
+
+1. **面板监听**：默认仍为 `NODVANTA_BIND=127.0.0.1:8080`（推荐由 Nginx/Caddy 双栈反代）；如需服务端直接双栈监听，可设 `NODVANTA_BIND=[::]:8080`（服务端已启用 `IPV6_V6ONLY=false` 双栈绑定，非回环地址须同时配置 `NODVANTA_SECURE_COOKIE=true` 与前端 TLS）。
+2. **纯 IPv6 节点安装**：由于 `github.com` 尚未提供原生 IPv6 AAAA，纯 IPv6 小鸡在运行一键安装脚本时可配合 `NODVANTA_GITHUB_PROXY`（支持 IPv6 的 GitHub 镜像）或使用面板域名（带 AAAA 记录）及带方括号的 IPv6 地址（如 `https://[2001:db8::1]:8443`）：
+
+```sh
+curl -fsSLg https://your-ipv6-gh-proxy.example/https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-agent.sh | \
+  sudo env NODVANTA_GITHUB_PROXY='https://your-ipv6-gh-proxy.example' \
+           NODVANTA_SERVER='https://monitor.example.org' \
+           NODVANTA_NODE_ID='v6-only-vps' \
+           NODVANTA_NODE_TOKEN='paste-the-node-token' sh
+```
+
+3. **IPv6 三网默认探测目标**（均经 RIPEstat BGP ASN 与实时 ICMPv6 双重验证，无 Anycast 冒充）：
+   - 电信 IPv6：`240e:1f:1::1`（`AS58543 CHINATELECOM-Guangdong-IDC`，广东）
+   - 联通 IPv6：`2408:8663::2`（`AS4837 CHINA169-Backbone`，重庆）
+   - 移动 IPv6：`2409:8088::a`（`AS24445 CMNET-V4henan-AS-AP`，河南）
+   - 无 IPv6 连通性的节点自动将 IPv6 三网显示为 `—`（不会误报 100% 丢包）；纯 IPv6 节点同理将 IPv4 三网显示为 `—`。
 
 当前限流按 socket peer IP，不信任转发头；反代后所有用户可能共用登录/请求限流桶，应在反代层额外限流。不要通过任意客户端头伪造来源。
 

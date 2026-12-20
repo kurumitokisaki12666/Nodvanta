@@ -56,6 +56,12 @@ pub struct SanwangSeries {
     pub ct: Vec<SanwangPoint>,
     pub cu: Vec<SanwangPoint>,
     pub cm: Vec<SanwangPoint>,
+    #[serde(default)]
+    pub ct_v6: Vec<SanwangPoint>,
+    #[serde(default)]
+    pub cu_v6: Vec<SanwangPoint>,
+    #[serde(default)]
+    pub cm_v6: Vec<SanwangPoint>,
 }
 
 #[derive(Deserialize)]
@@ -508,18 +514,30 @@ pub async fn record_sanwang_sample(
     node_id: &str,
     sanwang: &SanwangTelemetry,
 ) -> anyhow::Result<()> {
-    if !sanwang.available {
-        return Ok(());
+    let mut carriers: Vec<(&str, &SanwangCarrierStat)> = Vec::new();
+    if sanwang.available {
+        if let Some(ref s) = sanwang.ct {
+            carriers.push(("ct", s));
+        }
+        if let Some(ref s) = sanwang.cu {
+            carriers.push(("cu", s));
+        }
+        if let Some(ref s) = sanwang.cm {
+            carriers.push(("cm", s));
+        }
     }
-    let carriers: [(&str, Option<&SanwangCarrierStat>); 3] = [
-        ("ct", sanwang.ct.as_ref()),
-        ("cu", sanwang.cu.as_ref()),
-        ("cm", sanwang.cm.as_ref()),
-    ];
-    for (carrier, stat_opt) in carriers {
-        let Some(stat) = stat_opt else {
-            continue;
-        };
+    if sanwang.v6_available {
+        if let Some(ref s) = sanwang.ct_v6 {
+            carriers.push(("ct_v6", s));
+        }
+        if let Some(ref s) = sanwang.cu_v6 {
+            carriers.push(("cu_v6", s));
+        }
+        if let Some(ref s) = sanwang.cm_v6 {
+            carriers.push(("cm_v6", s));
+        }
+    }
+    for (carrier, stat) in carriers {
         let ts = stat.observed_at.timestamp();
         // Deduplicate repeated heartbeats carrying the same 60s probe snapshot
         let exists: Option<(i64,)> = sqlx::query_as(
@@ -603,6 +621,9 @@ pub async fn get_node_sanwang(
     let mut ct = Vec::new();
     let mut cu = Vec::new();
     let mut cm = Vec::new();
+    let mut ct_v6 = Vec::new();
+    let mut cu_v6 = Vec::new();
+    let mut cm_v6 = Vec::new();
 
     if bucket_sec == 0 {
         let rows = sqlx::query_as::<_, (String, i64, Option<f64>, f64)>(
@@ -610,6 +631,35 @@ pub async fn get_node_sanwang(
              FROM node_sanwang_raw
              WHERE node_id = ? AND ts >= ?
              ORDER BY ts ASC
+             LIMIT 8640",
+        )
+        .bind(&id)
+        .bind(since)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for (carrier, ts, avg_ms, loss_percent) in rows {
+            let pt = SanwangPoint {
+                ts,
+                avg_ms,
+                loss_percent,
+            };
+            match carrier.as_str() {
+                "ct" => ct.push(pt),
+                "cu" => cu.push(pt),
+                "cm" => cm.push(pt),
+                "ct_v6" => ct_v6.push(pt),
+                "cu_v6" => cu_v6.push(pt),
+                "cm_v6" => cm_v6.push(pt),
+                _ => {}
+            }
+        }
+    } else {
+        let rows = sqlx::query_as::<_, (String, i64, Option<f64>, f64)>(
+            "SELECT carrier, bucket_ts, avg_ms, loss_avg
+             FROM node_sanwang_hourly
+             WHERE node_id = ? AND bucket_ts >= ?
+             ORDER BY bucket_ts ASC
              LIMIT 4320",
         )
         .bind(&id)
@@ -627,32 +677,9 @@ pub async fn get_node_sanwang(
                 "ct" => ct.push(pt),
                 "cu" => cu.push(pt),
                 "cm" => cm.push(pt),
-                _ => {}
-            }
-        }
-    } else {
-        let rows = sqlx::query_as::<_, (String, i64, Option<f64>, f64)>(
-            "SELECT carrier, bucket_ts, avg_ms, loss_avg
-             FROM node_sanwang_hourly
-             WHERE node_id = ? AND bucket_ts >= ?
-             ORDER BY bucket_ts ASC
-             LIMIT 2160",
-        )
-        .bind(&id)
-        .bind(since)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        for (carrier, ts, avg_ms, loss_percent) in rows {
-            let pt = SanwangPoint {
-                ts,
-                avg_ms,
-                loss_percent,
-            };
-            match carrier.as_str() {
-                "ct" => ct.push(pt),
-                "cu" => cu.push(pt),
-                "cm" => cm.push(pt),
+                "ct_v6" => ct_v6.push(pt),
+                "cu_v6" => cu_v6.push(pt),
+                "cm_v6" => cm_v6.push(pt),
                 _ => {}
             }
         }
@@ -665,6 +692,9 @@ pub async fn get_node_sanwang(
         ct,
         cu,
         cm,
+        ct_v6,
+        cu_v6,
+        cm_v6,
     }))
 }
 

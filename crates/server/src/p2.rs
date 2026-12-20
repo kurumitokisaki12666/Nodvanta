@@ -403,19 +403,35 @@ pub struct RouteTraceRecord {
 }
 
 pub fn valid_trace_target(target: &str) -> bool {
-    !target.is_empty()
-        && target.len() <= 128
-        && !target.starts_with('-')
-        && target
+    let clean = target.trim().trim_matches(['[', ']']);
+    !clean.is_empty()
+        && clean.len() <= 128
+        && !clean.starts_with('-')
+        && clean
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
 }
 
 async fn run_route_trace_cmd(target: &str, timeout_sec: u64) -> (bool, String, String) {
     let timeout = Duration::from_secs(timeout_sec.clamp(3, 30));
-    // Try mtr first, then traceroute (or tracert on Windows)
+    let clean = target.trim().trim_matches(['[', ']']);
+    let is_v6 = clean.parse::<std::net::Ipv6Addr>().is_ok();
+    // Try mtr first, then traceroute (or tracert on Windows), passing -6 for IPv6 targets
     let candidates: &[(&str, &[&str])] = if cfg!(windows) {
-        &[("tracert", &["-d", "-h", "15", "-w", "1000"])]
+        if is_v6 {
+            &[("tracert", &["-6", "-d", "-h", "15", "-w", "1000"])]
+        } else {
+            &[("tracert", &["-d", "-h", "15", "-w", "1000"])]
+        }
+    } else if is_v6 {
+        &[
+            ("mtr", &["-6", "-r", "-c", "3", "-n"]),
+            (
+                "traceroute",
+                &["-6", "-n", "-m", "15", "-w", "2", "-q", "1"],
+            ),
+            ("traceroute6", &["-n", "-m", "15", "-w", "2", "-q", "1"]),
+        ]
     } else {
         &[
             ("mtr", &["-r", "-c", "3", "-n"]),
@@ -424,7 +440,7 @@ async fn run_route_trace_cmd(target: &str, timeout_sec: u64) -> (bool, String, S
     };
     for (bin, args) in candidates {
         let mut cmd = tokio::process::Command::new(bin);
-        cmd.args(*args).arg(target);
+        cmd.args(*args).arg(clean);
         match tokio::time::timeout(timeout, cmd.output()).await {
             Ok(Ok(out)) => {
                 let text = format!(
@@ -543,6 +559,8 @@ pub struct UnlockProbeStatus {
 pub struct IpQualityResult {
     pub checked_at: String,
     pub ip: String,
+    #[serde(default)]
+    pub ipv6: String,
     pub asn: String,
     pub org: String,
     pub country: String,
@@ -567,6 +585,7 @@ pub async fn check_ip_quality(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut ip = "unknown".to_owned();
+    let mut ipv6 = "unavailable".to_owned();
     let mut asn = "unknown".to_owned();
     let mut org = "unknown".to_owned();
     let mut country = "unknown".to_owned();
@@ -576,6 +595,9 @@ pub async fn check_ip_quality(
         if let Ok(val) = resp.json::<serde_json::Value>().await {
             if let Some(s) = val.get("ip").and_then(|v| v.as_str()) {
                 ip = s.to_owned();
+                if s.parse::<std::net::Ipv6Addr>().is_ok() {
+                    ipv6 = s.to_owned();
+                }
             }
             if let Some(s) = val
                 .pointer("/connection/asn")
@@ -592,6 +614,21 @@ pub async fn check_ip_quality(
             }
             if let Some(s) = val.get("city").and_then(|v| v.as_str()) {
                 city = s.to_owned();
+            }
+        }
+    }
+    if ipv6 == "unavailable" {
+        if let Ok(resp) = client
+            .get("https://api6.ipify.org?format=json")
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(s) = val.get("ip").and_then(|v| v.as_str()) {
+                    if s.parse::<std::net::Ipv6Addr>().is_ok() {
+                        ipv6 = s.to_owned();
+                    }
+                }
             }
         }
     }
@@ -621,6 +658,7 @@ pub async fn check_ip_quality(
     Ok(Json(IpQualityResult {
         checked_at,
         ip,
+        ipv6,
         asn,
         org,
         country,
