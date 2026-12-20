@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Typecheck
+        working-directory: web
+        run: npx vue-tsc --noEmit
+      - name: Build dashboard
+        working-directory: web
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  rust:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Shellcheck install scripts
+        run: |
+          if ls scripts/*.sh >/dev/null 2>&1; then
+            shellcheck scripts/*.sh
+          fi
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t nodvanta:ci .
+      - name: Run container and verify health
+        run: |
+          docker volume create nodvanta-ci-data
+          docker run -d --name nodvanta-ci \
+            -p 127.0.0.1:8080:8080 \
+            -v nodvanta-ci-data:/data \
+            -e NODVANTA_ADMIN_PASSWORD=ci-healthcheck-password-2026 \
+            -e NODVANTA_SECURE_COOKIE=false \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop=ALL \
+            --security-opt no-new-privileges:true \
+            nodvanta:ci
+
+          trap 'docker logs nodvanta-ci || true; docker rm -f nodvanta-ci || true; docker volume rm -f nodvanta-ci-data || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/health | grep -qx 'ok'; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8080/api/health | grep -qx 'ok'
+          curl -fsS http://127.0.0.1:8080/api/v1/bootstrap | grep -q '"initialized":true'
+          curl -fsS http://127.0.0.1:8080/ | grep -q 'Nodvanta'
+
+          # Verify container user is non-root 10001
+          test "$(docker exec nodvanta-ci id -u)" = "10001"
