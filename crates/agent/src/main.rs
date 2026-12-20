@@ -76,14 +76,20 @@ async fn main() -> Result<()> {
         let raw_disks: Vec<DiskMountTelemetry> = disks
             .iter()
             .map(|d| {
-                let total = d.total_space();
-                let used = total.saturating_sub(d.available_space());
+                let mount_point = d.mount_point().to_string_lossy().into_owned();
+                let raw_dev = d.name().to_string_lossy().into_owned();
+                let device = canonicalize_device_name(&raw_dev);
+                let (total, used) = statvfs_disk_usage(&mount_point).unwrap_or_else(|| {
+                    let t = d.total_space();
+                    let u = t.saturating_sub(d.available_space());
+                    (t, u)
+                });
                 DiskMountTelemetry {
-                    mount_point: d.mount_point().to_string_lossy().into_owned(),
-                    device: d.name().to_string_lossy().into_owned(),
+                    mount_point,
+                    device,
                     fs_type: d.file_system().to_string_lossy().into_owned(),
                     total_bytes: total,
-                    used_bytes: used,
+                    used_bytes: used.min(total),
                 }
             })
             .collect();
@@ -183,17 +189,62 @@ async fn main() -> Result<()> {
     }
 }
 
+fn canonicalize_device_name(device: &str) -> String {
+    #[cfg(unix)]
+    {
+        if device.starts_with("/dev/") {
+            if let Ok(canon) = std::fs::canonicalize(device) {
+                return canon.to_string_lossy().into_owned();
+            }
+        }
+    }
+    device.to_owned()
+}
+
+/// On Unix/Linux, compute df-compatible disk usage:
+/// total = f_blocks * f_frsize, used = (f_blocks - f_bfree) * f_frsize.
+/// Unlike sysinfo's (total - available), this excludes ext4 root-reserved blocks
+/// from "used", matching `df -B1` output.
+#[cfg(unix)]
+fn statvfs_disk_usage(mount_point: &str) -> Option<(u64, u64)> {
+    use std::ffi::CString;
+    let c_path = CString::new(mount_point).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return None;
+    }
+    let frsize = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    let blocks = stat.f_blocks as u64;
+    let bfree = stat.f_bfree as u64;
+    let total = blocks.saturating_mul(frsize);
+    let used = blocks.saturating_sub(bfree).saturating_mul(frsize);
+    Some((total, used))
+}
+
+#[cfg(not(unix))]
+fn statvfs_disk_usage(_mount_point: &str) -> Option<(u64, u64)> {
+    None
+}
+
 fn is_pseudo_fs(fs_type: &str) -> bool {
+    let lower = fs_type.to_ascii_lowercase();
+    if lower.starts_with("fuse.") || lower.starts_with("cgroup") || lower.starts_with("nfs") {
+        return true;
+    }
     matches!(
-        fs_type.to_ascii_lowercase().as_str(),
+        lower.as_str(),
         "tmpfs"
             | "devtmpfs"
             | "overlay"
+            | "overlayfs"
             | "squashfs"
             | "proc"
             | "sysfs"
-            | "cgroup"
-            | "cgroup2"
             | "ramfs"
             | "devfs"
             | "autofs"
@@ -206,11 +257,40 @@ fn is_pseudo_fs(fs_type: &str) -> bool {
             | "fusectl"
             | "configfs"
             | "nsfs"
+            | "efivarfs"
+            | "bpf"
+            | "binfmt_misc"
+            | "rpc_pipefs"
+            | "cifs"
+            | "smb3"
+            | "smbfs"
+            | "9p"
+            | "iso9660"
+            | "udf"
     )
 }
 
+fn is_excluded_mount(mount_point: &str, device: &str) -> bool {
+    if device.starts_with("/dev/loop") {
+        return true;
+    }
+    if mount_point == "/boot"
+        || mount_point.starts_with("/boot/")
+        || mount_point.starts_with("/snap/")
+        || mount_point.starts_with("/run/")
+        || mount_point.starts_with("/sys/")
+        || mount_point.starts_with("/proc/")
+        || mount_point.starts_with("/dev/")
+        || mount_point.starts_with("/var/lib/docker/")
+        || mount_point.starts_with("/var/lib/containerd/")
+    {
+        return true;
+    }
+    false
+}
+
 pub fn deduplicate_disks(mut disks: Vec<DiskMountTelemetry>) -> Vec<DiskMountTelemetry> {
-    // Sort by mount_point length ascending so "/" wins over "/var/lib/docker/..." bind mounts
+    // Sort by mount_point length ascending so "/" wins over deeper bind mounts
     disks.sort_by(|a, b| {
         a.mount_point
             .len()
@@ -221,7 +301,10 @@ pub fn deduplicate_disks(mut disks: Vec<DiskMountTelemetry>) -> Vec<DiskMountTel
     let mut seen_mounts = HashSet::new();
     let mut result = Vec::new();
     for disk in disks {
-        if disk.total_bytes == 0 || is_pseudo_fs(&disk.fs_type) {
+        if disk.total_bytes == 0
+            || is_pseudo_fs(&disk.fs_type)
+            || is_excluded_mount(&disk.mount_point, &disk.device)
+        {
             continue;
         }
         if !disk.device.is_empty() && !seen_devices.insert(disk.device.clone()) {
@@ -466,6 +549,34 @@ mod tests {
                 fs_type: "xfs".into(),
                 total_bytes: 100_000,
                 used_bytes: 30_000,
+            },
+            DiskMountTelemetry {
+                mount_point: "/boot/efi".into(),
+                device: "/dev/vda15".into(),
+                fs_type: "vfat".into(),
+                total_bytes: 512_000,
+                used_bytes: 64_000,
+            },
+            DiskMountTelemetry {
+                mount_point: "/boot".into(),
+                device: "/dev/vda2".into(),
+                fs_type: "ext4".into(),
+                total_bytes: 1_000_000,
+                used_bytes: 200_000,
+            },
+            DiskMountTelemetry {
+                mount_point: "/snap/core20/1".into(),
+                device: "/dev/loop0".into(),
+                fs_type: "squashfs".into(),
+                total_bytes: 64_000,
+                used_bytes: 64_000,
+            },
+            DiskMountTelemetry {
+                mount_point: "/var/lib/lxcfs".into(),
+                device: "lxcfs".into(),
+                fs_type: "fuse.lxcfs".into(),
+                total_bytes: 10_000,
+                used_bytes: 0,
             },
         ];
         let out = deduplicate_disks(input);

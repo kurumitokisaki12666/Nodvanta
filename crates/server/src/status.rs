@@ -1,13 +1,32 @@
-use crate::{alerts, record_audit, AppState, PeerIp};
+use crate::{alerts, consume_bucket, metrics, record_audit, AppState, PeerIp};
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
-use nodvanta_common::{NodeMetadata, Telemetry};
+use nodvanta_common::{valid_node_id, NodeMetadata, Telemetry};
 use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicTraffic {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub total_bytes: u64,
+    pub quota_bytes: Option<u64>,
+    pub reset_day: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicSparkPoint {
+    pub ts: i64,
+    pub cpu_percent: f64,
+    pub mem_percent: f64,
+    pub net_rx_bps: u64,
+    pub net_tx_bps: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicNode {
@@ -17,9 +36,33 @@ pub struct PublicNode {
     pub region: String,
     pub status: String,
     pub last_seen: Option<String>,
+    pub last_seen_seconds_ago: Option<i64>,
     pub cpu_percent: Option<f32>,
     pub mem_percent: Option<f64>,
     pub disk_percent: Option<f64>,
+    pub mem_used_bytes: Option<u64>,
+    pub mem_total_bytes: Option<u64>,
+    pub disk_used_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+    pub load_avg: Option<[f64; 3]>,
+    pub uptime_seconds: Option<u64>,
+    pub network_rx_bps: Option<u64>,
+    pub network_tx_bps: Option<u64>,
+    pub monthly_traffic: Option<PublicTraffic>,
+    pub expires_on: Option<String>,
+    pub days_until_expiry: Option<i64>,
+    pub provider: Option<String>,
+    pub os_name: Option<String>,
+    pub arch: Option<String>,
+    #[serde(default)]
+    pub sparkline: Vec<PublicSparkPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicCheckBar {
+    pub ts: i64,
+    pub ok: bool,
+    pub latency_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +74,8 @@ pub struct PublicCheck {
     pub latency_ms: Option<i64>,
     pub ssl_days_left: Option<i64>,
     pub uptime_percent: f64,
+    #[serde(default)]
+    pub history_bars: Vec<PublicCheckBar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,9 +108,21 @@ fn default_status() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicStatusSummary {
+    pub total_nodes: usize,
+    pub online_nodes: usize,
+    pub avg_cpu_percent: Option<f64>,
+    pub avg_mem_percent: Option<f64>,
+    pub total_monthly_traffic_bytes: u64,
+    pub total_rx_bps: u64,
+    pub total_tx_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicStatusResponse {
     pub enabled: bool,
     pub generated_at: DateTime<Utc>,
+    pub summary: PublicStatusSummary,
     pub nodes: Vec<PublicNode>,
     pub checks: Vec<PublicCheck>,
     pub incidents: Vec<StatusIncident>,
@@ -88,23 +145,141 @@ pub fn monthly_normalized_cost(price: f64, billing_cycle: &str) -> f64 {
     }
 }
 
+async fn read_bool_setting(db: &SqlitePool, key: &str, default_val: bool) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(default_val)
+}
+
+async fn load_node_sparkline_1h(
+    db: &SqlitePool,
+    node_id: &str,
+    now_ts: i64,
+) -> Vec<PublicSparkPoint> {
+    let since = now_ts - 3600;
+    // Prefer 1-minute rollups (max 60 points), fall back to raw if rollups empty
+    let rollup_rows = sqlx::query_as::<_, (i64, f64, i64, i64, i64, i64)>(
+        "SELECT bucket_ts, cpu_avg, mem_used_avg, mem_total, net_rx_bps_avg, net_tx_bps_avg
+         FROM node_metrics_rollup
+         WHERE node_id = ? AND bucket_sec = 60 AND bucket_ts >= ?
+         ORDER BY bucket_ts ASC
+         LIMIT 60",
+    )
+    .bind(node_id)
+    .bind(since)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let raw_points: Vec<PublicSparkPoint> = if !rollup_rows.is_empty() {
+        rollup_rows
+            .into_iter()
+            .map(|(ts, cpu, mem_u, mem_t, rx, tx)| PublicSparkPoint {
+                ts,
+                cpu_percent: cpu,
+                mem_percent: if mem_t > 0 {
+                    (mem_u.max(0) as f64 / mem_t as f64) * 100.0
+                } else {
+                    0.0
+                },
+                net_rx_bps: rx.max(0) as u64,
+                net_tx_bps: tx.max(0) as u64,
+            })
+            .collect()
+    } else {
+        let rows = sqlx::query_as::<_, (i64, f64, i64, i64, i64, i64)>(
+            "SELECT ts, cpu_percent, mem_used, mem_total, net_rx_bps, net_tx_bps
+             FROM node_metrics_raw
+             WHERE node_id = ? AND ts >= ?
+             ORDER BY ts ASC
+             LIMIT 120",
+        )
+        .bind(node_id)
+        .bind(since)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        rows.into_iter()
+            .map(|(ts, cpu, mem_u, mem_t, rx, tx)| PublicSparkPoint {
+                ts,
+                cpu_percent: cpu,
+                mem_percent: if mem_t > 0 {
+                    (mem_u.max(0) as f64 / mem_t as f64) * 100.0
+                } else {
+                    0.0
+                },
+                net_rx_bps: rx.max(0) as u64,
+                net_tx_bps: tx.max(0) as u64,
+            })
+            .collect()
+    };
+
+    // Downsample to at most 30 points for lightweight sparkline rendering
+    if raw_points.len() <= 30 {
+        return raw_points;
+    }
+    let step = raw_points.len() as f64 / 30.0;
+    (0..30)
+        .map(|i| {
+            let idx = ((i as f64 * step).floor() as usize).min(raw_points.len() - 1);
+            raw_points[idx].clone()
+        })
+        .collect()
+}
+
+pub async fn get_public_node_sparkline(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<PublicSparkPoint>>, StatusCode> {
+    if !consume_bucket(&state, &format!("pub_spark:{}", peer.0), 30.0, 1.0) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if !valid_node_id(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !read_bool_setting(&state.db, "public_status_enabled", true).await {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let row: Option<(String,)> = sqlx::query_as("SELECT metadata FROM nodes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((meta_json,)) = row else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let meta: NodeMetadata = serde_json::from_str(&meta_json).unwrap_or_default();
+    if !meta.public {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let points = load_node_sparkline_1h(&state.db, &id, Utc::now().timestamp()).await;
+    Ok(Json(points))
+}
+
 pub async fn get_public_status(
     State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
 ) -> Result<Json<PublicStatusResponse>, StatusCode> {
-    let enabled = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'public_status_enabled'",
-    )
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map(|v| !v.eq_ignore_ascii_case("false"))
-    .unwrap_or(true);
-
-    if !enabled {
+    if !consume_bucket(&state, &format!("pub_status:{}", peer.0), 30.0, 1.0) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if !read_bool_setting(&state.db, "public_status_enabled", true).await {
         return Err(StatusCode::NOT_FOUND);
     }
 
+    let show_os = read_bool_setting(&state.db, "public_show_os", true).await;
+    let show_provider = read_bool_setting(&state.db, "public_show_provider", true).await;
+    let show_expiry = read_bool_setting(&state.db, "public_show_expiry", true).await;
+
     let now = Utc::now();
+    let now_ts = now.timestamp();
+    let today = now.date_naive();
     let status_map = alerts::load_node_statuses(&state.db).await;
 
     let node_rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
@@ -114,12 +289,32 @@ pub async fn get_public_status(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let mut nodes = Vec::new();
+    let mut public_rows = Vec::new();
+    let mut meta_pairs = Vec::new();
     for (id, meta_json, payload_json, last_seen) in node_rows {
         let meta: NodeMetadata = serde_json::from_str(&meta_json).unwrap_or_default();
         if !meta.public {
             continue;
         }
+        meta_pairs.push((id.clone(), meta.clone()));
+        public_rows.push((id, meta, payload_json, last_seen));
+    }
+
+    let traffic_map = metrics::load_monthly_traffic_map(&state.db, &meta_pairs, now)
+        .await
+        .unwrap_or_default();
+
+    let mut nodes = Vec::with_capacity(public_rows.len());
+    let mut online_nodes = 0usize;
+    let mut cpu_sum = 0.0f64;
+    let mut cpu_cnt = 0usize;
+    let mut mem_sum = 0.0f64;
+    let mut mem_cnt = 0usize;
+    let mut total_monthly_traffic_bytes = 0u64;
+    let mut total_rx_bps = 0u64;
+    let mut total_tx_bps = 0u64;
+
+    for (id, meta, payload_json, last_seen) in public_rows {
         let telemetry: Option<Telemetry> = payload_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok());
@@ -127,18 +322,24 @@ pub async fn get_public_status(
             .as_deref()
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.timestamp());
+        let last_seen_seconds_ago = last_seen_ts.map(|ts| (now_ts - ts).max(0));
         let status = status_map.get(&id).cloned().unwrap_or_else(|| {
             alerts::evaluate_node_liveness(
                 alerts::NodeLiveness::Pending,
                 last_seen_ts,
-                now.timestamp(),
+                now_ts,
                 alerts::DEFAULT_HEARTBEAT_INTERVAL_SEC,
             )
             .0
             .as_str()
             .to_owned()
         });
+
         let cpu_percent = telemetry.as_ref().map(|t| t.cpu_percent);
+        let mem_used_bytes = telemetry.as_ref().map(|t| t.memory_used_bytes);
+        let mem_total_bytes = telemetry.as_ref().map(|t| t.memory_total_bytes);
+        let disk_used_bytes = telemetry.as_ref().map(|t| t.disk_used_bytes);
+        let disk_total_bytes = telemetry.as_ref().map(|t| t.disk_total_bytes);
         let mem_percent = telemetry.as_ref().and_then(|t| {
             (t.memory_total_bytes > 0)
                 .then(|| (t.memory_used_bytes as f64 / t.memory_total_bytes as f64) * 100.0)
@@ -147,6 +348,75 @@ pub async fn get_public_status(
             (t.disk_total_bytes > 0)
                 .then(|| (t.disk_used_bytes as f64 / t.disk_total_bytes as f64) * 100.0)
         });
+
+        let monthly_traffic = match (traffic_map.get(&id), meta.traffic_quota_bytes) {
+            (Some(mt), quota) => {
+                total_monthly_traffic_bytes =
+                    total_monthly_traffic_bytes.saturating_add(mt.total_bytes);
+                Some(PublicTraffic {
+                    rx_bytes: mt.rx_bytes,
+                    tx_bytes: mt.tx_bytes,
+                    total_bytes: mt.total_bytes,
+                    quota_bytes: quota,
+                    reset_day: meta.traffic_reset_day,
+                })
+            }
+            (None, Some(quota)) => Some(PublicTraffic {
+                rx_bytes: 0,
+                tx_bytes: 0,
+                total_bytes: 0,
+                quota_bytes: Some(quota),
+                reset_day: meta.traffic_reset_day,
+            }),
+            (None, None) => None,
+        };
+
+        if status == "online" {
+            online_nodes += 1;
+            if let Some(c) = cpu_percent {
+                cpu_sum += f64::from(c);
+                cpu_cnt += 1;
+            }
+            if let Some(m) = mem_percent {
+                mem_sum += m;
+                mem_cnt += 1;
+            }
+            if let Some(ref t) = telemetry {
+                total_rx_bps = total_rx_bps.saturating_add(t.network_rx_bps);
+                total_tx_bps = total_tx_bps.saturating_add(t.network_tx_bps);
+            }
+        }
+
+        let (expires_on, days_until_expiry) = if show_expiry {
+            let days = meta
+                .expires_on
+                .as_deref()
+                .and_then(|e| alerts::days_until_expiry(e, today));
+            (meta.expires_on.clone(), days)
+        } else {
+            (None, None)
+        };
+
+        let provider = if show_provider && !meta.provider.is_empty() {
+            Some(meta.provider.clone())
+        } else {
+            None
+        };
+
+        let (os_name, arch) = if show_os {
+            (
+                telemetry.as_ref().map(|t| t.os_name.clone()),
+                telemetry
+                    .as_ref()
+                    .map(|t| t.arch.clone())
+                    .filter(|s| !s.is_empty()),
+            )
+        } else {
+            (None, None)
+        };
+
+        let sparkline = load_node_sparkline_1h(&state.db, &id, now_ts).await;
+
         nodes.push(PublicNode {
             name: if meta.name.is_empty() {
                 id.clone()
@@ -158,9 +428,25 @@ pub async fn get_public_status(
             region: meta.region,
             status,
             last_seen,
+            last_seen_seconds_ago,
             cpu_percent,
             mem_percent,
             disk_percent,
+            mem_used_bytes,
+            mem_total_bytes,
+            disk_used_bytes,
+            disk_total_bytes,
+            load_avg: telemetry.as_ref().and_then(|t| t.load_avg),
+            uptime_seconds: telemetry.as_ref().map(|t| t.uptime_seconds),
+            network_rx_bps: telemetry.as_ref().map(|t| t.network_rx_bps),
+            network_tx_bps: telemetry.as_ref().map(|t| t.network_tx_bps),
+            monthly_traffic,
+            expires_on,
+            days_until_expiry,
+            provider,
+            os_name,
+            arch,
+            sparkline,
         });
     }
 
@@ -188,6 +474,25 @@ pub async fn get_public_status(
         } else {
             100.0
         };
+
+        let bar_rows = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT ts, ok, latency_ms FROM service_check_results
+             WHERE check_id = ? ORDER BY ts DESC LIMIT 36",
+        )
+        .bind(id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        let mut history_bars: Vec<PublicCheckBar> = bar_rows
+            .into_iter()
+            .map(|(ts, ok, latency_ms)| PublicCheckBar {
+                ts,
+                ok: ok != 0,
+                latency_ms,
+            })
+            .collect();
+        history_bars.reverse();
+
         checks.push(PublicCheck {
             id,
             name,
@@ -196,6 +501,7 @@ pub async fn get_public_status(
             latency_ms,
             ssl_days_left,
             uptime_percent,
+            history_bars,
         });
     }
 
@@ -237,9 +543,20 @@ pub async fn get_public_status(
         )
         .collect();
 
+    let summary = PublicStatusSummary {
+        total_nodes: nodes.len(),
+        online_nodes,
+        avg_cpu_percent: (cpu_cnt > 0).then(|| cpu_sum / cpu_cnt as f64),
+        avg_mem_percent: (mem_cnt > 0).then(|| mem_sum / mem_cnt as f64),
+        total_monthly_traffic_bytes,
+        total_rx_bps,
+        total_tx_bps,
+    };
+
     Ok(Json(PublicStatusResponse {
         enabled: true,
         generated_at: now,
+        summary,
         nodes,
         checks,
         incidents,

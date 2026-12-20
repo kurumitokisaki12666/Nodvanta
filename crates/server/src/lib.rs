@@ -199,6 +199,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/v1/bootstrap", get(bootstrap_status))
         .route("/api/v1/public/status", get(status::get_public_status))
+        .route(
+            "/api/v1/public/nodes/{id}/sparkline",
+            get(status::get_public_node_sparkline),
+        )
         .route("/api/v1/auth/login", post(login));
     let authenticated = Router::new()
         .route("/api/v1/auth/logout", post(logout))
@@ -552,7 +556,7 @@ async fn login(
     Ok(response)
 }
 
-fn consume_bucket(state: &AppState, key: &str, capacity: f64, refill: f64) -> bool {
+pub(crate) fn consume_bucket(state: &AppState, key: &str, capacity: f64, refill: f64) -> bool {
     let Ok(mut limiter) = state.limiter.lock() else {
         return false;
     };
@@ -2566,5 +2570,185 @@ alert_rules: []
         let run: p2::TaskRunRecord =
             serde_json::from_slice(&to_bytes(run_resp.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(run.status, "ok");
+    }
+
+    #[tokio::test]
+    async fn public_status_privacy_boundary_toggles_and_sparkline_isolation() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+
+        let create_pub = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "tokyo-pub".into(),
+                            metadata: NodeMetadata {
+                                name: "Tokyo Public".into(),
+                                region: "JP".into(),
+                                provider: "CloudProviderX".into(),
+                                expires_on: Some("2027-02-01".into()),
+                                notes: "TOP_SECRET_NOTE".into(),
+                                traffic_quota_bytes: Some(500_000_000),
+                                traffic_reset_day: Some(15),
+                                public: true,
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_created: CreatedNode =
+            serde_json::from_slice(&to_bytes(create_pub.into_body(), 4096).await.unwrap()).unwrap();
+
+        let create_priv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "secret-priv".into(),
+                            metadata: NodeMetadata {
+                                name: "Private Node".into(),
+                                public: false,
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_priv.status(), StatusCode::CREATED);
+
+        // Send heartbeat with hostname and IPv4
+        let mut t = telemetry();
+        t.hostname = "internal-secret-host.local".into();
+        t.ipv4 = Some("198.51.100.77".into());
+        let hb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/tokyo-pub/heartbeat")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", pub_created.token),
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&t).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb.status(), StatusCode::ACCEPTED);
+
+        // Fetch public status and verify privacy boundary + rich fields
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_resp.status(), StatusCode::OK);
+        let pub_bytes = to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap();
+        let pub_text = std::str::from_utf8(&pub_bytes).unwrap();
+        assert!(!pub_text.contains("198.51.100.77"));
+        assert!(!pub_text.contains("internal-secret-host.local"));
+        assert!(!pub_text.contains("TOP_SECRET_NOTE"));
+        assert!(!pub_text.contains(&pub_created.token));
+        assert!(!pub_text.contains("secret-priv"));
+
+        let parsed: status::PublicStatusResponse = serde_json::from_slice(&pub_bytes).unwrap();
+        assert_eq!(parsed.summary.total_nodes, 1);
+        assert_eq!(parsed.summary.online_nodes, 1);
+        let n = &parsed.nodes[0];
+        assert_eq!(n.provider.as_deref(), Some("CloudProviderX"));
+        assert_eq!(n.os_name.as_deref(), Some("Linux"));
+        assert_eq!(n.expires_on.as_deref(), Some("2027-02-01"));
+        assert_eq!(n.uptime_seconds, Some(12));
+        assert!(!n.sparkline.is_empty());
+
+        // Public sparkline works for public node, returns 404 for private node
+        let sp_pub = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/nodes/tokyo-pub/sparkline")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sp_pub.status(), StatusCode::OK);
+
+        let sp_priv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/nodes/secret-priv/sparkline")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sp_priv.status(), StatusCode::NOT_FOUND);
+
+        // Toggle off os/provider/expiry privacy switches
+        let toggle = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"public_show_os":"false","public_show_provider":"false","public_show_expiry":"false"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(toggle.status(), StatusCode::NO_CONTENT);
+
+        let pub_resp2 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let parsed2: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_resp2.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let n2 = &parsed2.nodes[0];
+        assert!(n2.os_name.is_none());
+        assert!(n2.arch.is_none());
+        assert!(n2.provider.is_none());
+        assert!(n2.expires_on.is_none());
+        assert!(n2.days_until_expiry.is_none());
     }
 }
