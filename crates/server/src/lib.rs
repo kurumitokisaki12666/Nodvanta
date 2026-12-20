@@ -203,6 +203,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/public/nodes/{id}/sparkline",
             get(status::get_public_node_sparkline),
         )
+        .route(
+            "/api/v1/public/nodes/{id}/sanwang",
+            get(status::get_public_node_sanwang),
+        )
         .route("/api/v1/auth/login", post(login));
     let authenticated = Router::new()
         .route("/api/v1/auth/logout", post(logout))
@@ -222,6 +226,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
         .route("/api/v1/nodes/{id}/metrics", get(metrics::get_node_metrics))
+        .route("/api/v1/nodes/{id}/sanwang", get(metrics::get_node_sanwang))
         .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
         .route(
             "/api/v1/alerts/rules",
@@ -839,6 +844,14 @@ async fn delete_node(
         .bind(&id)
         .execute(&state.db)
         .await;
+    let _ = sqlx::query("DELETE FROM node_sanwang_raw WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM node_sanwang_hourly WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
     let _ = record_audit(
         &state.db,
         "admin",
@@ -974,7 +987,7 @@ async fn heartbeat(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(data): Json<Telemetry>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<(StatusCode, Json<nodvanta_common::HeartbeatResponse>), StatusCode> {
     if !valid_node_id(&id) || data.validate().is_err() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -1002,8 +1015,17 @@ async fn heartbeat(
     {
         tracing::warn!(node_id = %id, %err, "failed to record telemetry history");
     }
+    if let Some(ref sw) = data.sanwang {
+        if let Err(err) = metrics::record_sanwang_sample(&state.db, &id, sw).await {
+            tracing::warn!(node_id = %id, %err, "failed to record sanwang history");
+        }
+    }
     let _ = alerts::mark_node_online_on_heartbeat(&state.db, &id, now).await;
-    Ok(StatusCode::ACCEPTED)
+    let sanwang_targets = status::load_sanwang_targets_config(&state.db).await;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(nodvanta_common::HeartbeatResponse { sanwang_targets }),
+    ))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1091,6 +1113,7 @@ mod tests {
             arch: "x86_64".into(),
             agent_version: "0.2.0".into(),
             containers: vec![],
+            sanwang: None,
         }
     }
 
@@ -2750,5 +2773,258 @@ alert_rules: []
         assert!(n2.provider.is_none());
         assert!(n2.expires_on.is_none());
         assert!(n2.days_until_expiry.is_none());
+    }
+
+    #[tokio::test]
+    async fn sanwang_telemetry_rollup_public_api_privacy_and_alert_recovery() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let state = AppState {
+            db: db.clone(),
+            secure_cookie: false,
+            limiter: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let app = router(state.clone()).layer(Extension(PeerIp("127.0.0.1".into())));
+        let (app, cookie, csrf) = login(app).await;
+
+        let create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "sw-node".into(),
+                            metadata: NodeMetadata {
+                                name: "Tokyo CN2".into(),
+                                region: "JP".into(),
+                                public: true,
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::CREATED);
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(create.into_body(), 4096).await.unwrap()).unwrap();
+
+        // Update CT target setting and verify heartbeat returns it
+        let set_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"sanwang_ct_target":"202.96.209.5:443","disk_warn_percent":"75"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_resp.status(), StatusCode::NO_CONTENT);
+
+        let now = Utc::now();
+        let mut t1 = telemetry();
+        t1.sanwang = Some(nodvanta_common::SanwangTelemetry {
+            ct: Some(nodvanta_common::SanwangCarrierStat {
+                target: "202.96.209.5:443".into(),
+                avg_ms: None,
+                min_ms: None,
+                max_ms: None,
+                loss_percent: 100.0,
+                observed_at: now,
+            }),
+            cu: Some(nodvanta_common::SanwangCarrierStat {
+                target: "210.22.70.3:53".into(),
+                avg_ms: Some(72.5),
+                min_ms: Some(68.0),
+                max_ms: Some(79.0),
+                loss_percent: 0.0,
+                observed_at: now,
+            }),
+            cm: Some(nodvanta_common::SanwangCarrierStat {
+                target: "211.136.112.50:53".into(),
+                avg_ms: Some(95.0),
+                min_ms: Some(90.0),
+                max_ms: Some(102.0),
+                loss_percent: 10.0,
+                observed_at: now,
+            }),
+        });
+
+        let hb1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/sw-node/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&t1).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb1.status(), StatusCode::ACCEPTED);
+        let hb_body: nodvanta_common::HeartbeatResponse =
+            serde_json::from_slice(&to_bytes(hb1.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(hb_body.sanwang_targets.ct, "202.96.209.5:443");
+
+        // Public status should expose sanwang + configured thresholds
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_resp.status(), StatusCode::OK);
+        let pub_data: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(pub_data.thresholds.disk_warn_percent, 75.0);
+        let sw = pub_data.nodes[0].sanwang.as_ref().unwrap();
+        assert_eq!(sw.ct.as_ref().unwrap().avg_ms, None);
+        assert_eq!(sw.ct.as_ref().unwrap().loss_percent, 100.0);
+        assert_eq!(sw.cu.as_ref().unwrap().avg_ms, Some(72.5));
+
+        // History endpoint returns recorded points (24h raw and 7d hourly)
+        let hist = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes/sw-node/sanwang?range=24h")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hist.status(), StatusCode::OK);
+        let series: metrics::SanwangSeries =
+            serde_json::from_slice(&to_bytes(hist.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(series.ct.len(), 1);
+        assert_eq!(series.cu.len(), 1);
+        assert_eq!(series.cm.len(), 1);
+
+        // Create CT loss > 50% rule -> fires on 100% loss, then recovers on 0% loss
+        let rule_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/alerts/rules")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"name":"CT Loss High","metric":"sanwang_ct_loss","node_id":"sw-node","threshold":50,"duration_sec":0,"cooldown_sec":0,"enabled":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rule_resp.status(), StatusCode::CREATED);
+
+        alerts::evaluate_all_alerts(&state.db, now, 30)
+            .await
+            .unwrap();
+        let firing: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM alert_events WHERE metric = 'sanwang_ct_loss' AND status = 'firing'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(firing.0, 1);
+
+        // Recover CT to 0% loss
+        let mut t2 = t1;
+        let now2 = now + chrono::Duration::seconds(65);
+        t2.sanwang.as_mut().unwrap().ct = Some(nodvanta_common::SanwangCarrierStat {
+            target: "202.96.209.5:443".into(),
+            avg_ms: Some(65.0),
+            min_ms: Some(60.0),
+            max_ms: Some(70.0),
+            loss_percent: 0.0,
+            observed_at: now2,
+        });
+        let hb2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/sw-node/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&t2).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hb2.status(), StatusCode::ACCEPTED);
+        alerts::evaluate_all_alerts(&state.db, now2, 30)
+            .await
+            .unwrap();
+        let resolved: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM alert_events WHERE metric = 'sanwang_ct_loss' AND status = 'resolved'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(resolved.0, 1);
+
+        // Toggle off public_show_sanwang privacy switch
+        let hide_sw = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"public_show_sanwang":"false"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hide_sw.status(), StatusCode::NO_CONTENT);
+
+        let pub_hidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_hidden_data: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_hidden.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(pub_hidden_data.nodes[0].sanwang.is_none());
     }
 }

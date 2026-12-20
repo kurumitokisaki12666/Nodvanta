@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 - 2026-12-20
+- Three-Carrier Latency & Packet Loss (`三网延迟 + 丢包`):
+  - Agent async TCPing loop (`crates/agent/src/main.rs`): runs independently every 60s (concurrently across CT/CU/CM, 10 TCP handshakes per carrier at 200ms intervals, 2s per-probe timeout, immediate disconnect; no ICMP required). Reports 100% packet loss with `avg_ms: null` when all probes fail without blocking telemetry or faking `0ms`.
+  - Verified single-carrier non-anycast regional defaults: China Telecom `202.96.209.5:53` (AS4812 `CHINANET-SH`), China Unicom `210.22.70.3:53` (AS17621 `CNCNET-SH`), China Mobile `211.136.112.50:53` (AS24400 `CMNET-shanghai`). Targets and interval are configurable in the admin panel and synced to agents on the next heartbeat response (`HeartbeatResponse`).
+  - Server storage & API (`0008_sanwang_metrics.sql`): raw + hourly rollup tables with automatic retention cleanup matching existing metrics; `GET /api/v1/nodes/{id}/sanwang` and rate-limited `GET /api/v1/public/nodes/{id}/sanwang`; `/api/v1/public/status` exposes `sanwang: { ct, cu, cm }` (gated by `public_show_sanwang`) and configurable `thresholds`.
+  - Three-carrier alert rules (`sanwang_{ct,cu,cm,any}_{latency,loss}`): sustained-duration trigger, deduplication, cooldown, and recovery notifications via Telegram/Email/Webhook.
+  - Frontend (`/status` + Admin): compact three-carrier display (`电信 Xms/Y% · 联通 ... · 移动 ...`) with separate latency & loss color thresholds and explicit direction label (`机器 → 国内`), 24h three-carrier latency & loss charts in expanded drawers and Node Detail, and preserved `v0.7.0` restrained flat dark/light/kurumi visual design.
+- Configurable Thresholds & Traffic Quota Progress:
+  - Configurable disk warning/danger thresholds (default `80%` warn / `90%` danger) and latency/loss color thresholds in the admin panel.
+  - Monthly traffic quota progress displays `本月已用 X / 配额 Y (Z%)` (`>80%` yellow, `>95%` red) and omits percentage when quota is unset.
+- Version Unification: Align version to `0.8.0` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, and frontend UI.
+
 ## 0.7.0 - 2026-12-20
 - Visual & Hierarchy Redesign: Remove all gradients, glow shadows, and large-area glassmorphism in favor of a restrained flat dark slate aesthetic (`#0e1116` / `#151921` / `1px` hairline borders / `6–8px` radius) with a single online-green accent (warning amber >80%, danger red >90% / offline / <7d expiry) and `tabular-nums` typography.
 - Kurumi Theme (`狂三`): Add optional `kurumi` theme keeping the same quiet dark base with deep crimson accents only on logo, online dot, active links, primary bar, and a minimalist 16px ticking clock dial (respects `prefers-reduced-motion`).

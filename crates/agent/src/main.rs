@@ -1,16 +1,21 @@
 use anyhow::Result;
-use chrono::Utc;
-use nodvanta_common::{valid_node_id, ContainerStat, DiskMountTelemetry, Telemetry};
+use chrono::{DateTime, Utc};
+use nodvanta_common::{
+    valid_node_id, ContainerStat, DiskMountTelemetry, HeartbeatResponse, SanwangCarrierStat,
+    SanwangTargetsConfig, SanwangTelemetry, Telemetry, DEFAULT_SANWANG_INTERVAL_SEC,
+};
 use reqwest::Url;
 use std::{
     collections::HashSet,
     env,
     net::UdpSocket,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use sysinfo::{
     Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System,
 };
+use tokio::sync::{Notify, RwLock};
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -64,6 +69,26 @@ async fn main() -> Result<()> {
     let docker_enabled = env::var("NODVANTA_ENABLE_DOCKER_STATS")
         .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let sanwang_enabled = env::var("NODVANTA_ENABLE_SANWANG")
+        .map(|v| !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+    let sanwang_interval_override = env::var("NODVANTA_SANWANG_INTERVAL_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|v| v.max(5));
+
+    let sanwang_targets = Arc::new(RwLock::new(SanwangTargetsConfig::default()));
+    let sanwang_latest: Arc<RwLock<Option<SanwangTelemetry>>> = Arc::new(RwLock::new(None));
+    let sanwang_notify = Arc::new(Notify::new());
+
+    if sanwang_enabled {
+        let targets_bg = Arc::clone(&sanwang_targets);
+        let latest_bg = Arc::clone(&sanwang_latest);
+        let notify_bg = Arc::clone(&sanwang_notify);
+        tokio::spawn(async move {
+            sanwang_probe_loop(targets_bg, latest_bg, notify_bg, sanwang_interval_override).await;
+        });
+    }
 
     loop {
         let now = Instant::now();
@@ -135,6 +160,12 @@ async fn main() -> Result<()> {
 
         let load_avg = read_load_average();
 
+        let sanwang = if sanwang_enabled {
+            sanwang_latest.read().await.clone()
+        } else {
+            None
+        };
+
         let telemetry = Telemetry {
             hostname: System::host_name().unwrap_or_else(|| node_id.clone()),
             os_name: static_os.clone(),
@@ -168,9 +199,10 @@ async fn main() -> Result<()> {
             } else {
                 Vec::new()
             },
+            sanwang,
         };
 
-        if let Err(error) = client
+        match client
             .post(heartbeat_url.clone())
             .bearer_auth(&token)
             .json(&telemetry)
@@ -178,7 +210,19 @@ async fn main() -> Result<()> {
             .await
             .and_then(reqwest::Response::error_for_status)
         {
-            eprintln!("heartbeat failed: {error:#}");
+            Ok(resp) => {
+                if let Ok(hb) = resp.json::<HeartbeatResponse>().await {
+                    let mut guard = sanwang_targets.write().await;
+                    if *guard != hb.sanwang_targets {
+                        *guard = hb.sanwang_targets;
+                        drop(guard);
+                        sanwang_notify.notify_one();
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("heartbeat failed: {error:#}");
+            }
         }
         tokio::time::sleep(Duration::from_secs(interval)).await;
     }
@@ -536,6 +580,111 @@ async fn collect_docker_stats() -> Vec<ContainerStat> {
         .collect()
 }
 
+async fn sanwang_probe_loop(
+    targets: Arc<RwLock<SanwangTargetsConfig>>,
+    latest: Arc<RwLock<Option<SanwangTelemetry>>>,
+    notify: Arc<Notify>,
+    interval_override: Option<u64>,
+) {
+    loop {
+        let cfg = targets.read().await.clone();
+        let wait_sec = interval_override.unwrap_or(cfg.interval_sec.max(10)).max(5);
+        let (ct, cu, cm) = tokio::join!(
+            probe_carrier_if_configured(&cfg.ct),
+            probe_carrier_if_configured(&cfg.cu),
+            probe_carrier_if_configured(&cfg.cm),
+        );
+        let snapshot = SanwangTelemetry { ct, cu, cm };
+        *latest.write().await = Some(snapshot);
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(wait_sec.max(DEFAULT_SANWANG_INTERVAL_SEC.min(wait_sec)))) => {}
+            _ = notify.notified() => {}
+        }
+    }
+}
+
+async fn probe_carrier_if_configured(target: &str) -> Option<SanwangCarrierStat> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        probe_carrier_tcping(
+            trimmed,
+            10,
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        )
+        .await,
+    )
+}
+
+pub async fn probe_carrier_tcping(
+    target: &str,
+    count: usize,
+    interval: Duration,
+    timeout: Duration,
+) -> SanwangCarrierStat {
+    let total = count.max(1);
+    let mut samples = Vec::with_capacity(total);
+    for i in 0..total {
+        let started = Instant::now();
+        let sample =
+            match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(target)).await {
+                Ok(Ok(stream)) => {
+                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    drop(stream);
+                    Some(elapsed_ms)
+                }
+                _ => None,
+            };
+        samples.push(sample);
+        if i + 1 < total && !interval.is_zero() {
+            tokio::time::sleep(interval).await;
+        }
+    }
+    aggregate_tcping_samples(&samples, target, Utc::now())
+}
+
+pub fn aggregate_tcping_samples(
+    samples: &[Option<f64>],
+    target: &str,
+    observed_at: DateTime<Utc>,
+) -> SanwangCarrierStat {
+    let total = samples.len();
+    let ok_vals: Vec<f64> = samples
+        .iter()
+        .filter_map(|v| v.filter(|x| x.is_finite() && *x >= 0.0))
+        .collect();
+    let round1 = |v: f64| (v * 10.0).round() / 10.0;
+    if total == 0 || ok_vals.is_empty() {
+        return SanwangCarrierStat {
+            target: target.to_owned(),
+            avg_ms: None,
+            min_ms: None,
+            max_ms: None,
+            loss_percent: 100.0,
+            observed_at,
+        };
+    }
+    let received = ok_vals.len();
+    let lost = total.saturating_sub(received);
+    let loss_percent = round1((lost as f64 / total as f64) * 100.0);
+    let sum: f64 = ok_vals.iter().sum();
+    let avg = round1(sum / received as f64);
+    let min = ok_vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = ok_vals.iter().copied().fold(0.0f64, f64::max);
+    SanwangCarrierStat {
+        target: target.to_owned(),
+        avg_ms: Some(avg),
+        min_ms: Some(round1(min)),
+        max_ms: Some(round1(max)),
+        loss_percent,
+        observed_at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,5 +807,68 @@ mod tests {
         let (r, w) = parse_proc_diskstats(sample);
         assert_eq!(r, (2000 + 1000) * 512);
         assert_eq!(w, (4000 + 2000) * 512);
+    }
+
+    #[test]
+    fn aggregates_tcping_samples_including_full_loss() {
+        let now = Utc::now();
+        let all_ok = aggregate_tcping_samples(
+            &[Some(10.0), Some(20.0), Some(30.0)],
+            "202.96.209.5:53",
+            now,
+        );
+        assert_eq!(all_ok.avg_ms, Some(20.0));
+        assert_eq!(all_ok.min_ms, Some(10.0));
+        assert_eq!(all_ok.max_ms, Some(30.0));
+        assert_eq!(all_ok.loss_percent, 0.0);
+
+        let partial = aggregate_tcping_samples(
+            &[Some(50.0), None, Some(100.0), None],
+            "210.22.70.3:53",
+            now,
+        );
+        assert_eq!(partial.avg_ms, Some(75.0));
+        assert_eq!(partial.loss_percent, 50.0);
+
+        let full_loss = aggregate_tcping_samples(&[None, None, None], "192.0.2.1:53", now);
+        assert_eq!(full_loss.avg_ms, None);
+        assert_eq!(full_loss.min_ms, None);
+        assert_eq!(full_loss.max_ms, None);
+        assert_eq!(full_loss.loss_percent, 100.0);
+    }
+
+    #[tokio::test]
+    async fn tcping_measures_open_port_and_reports_100_percent_loss_on_closed_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let _ = listener.accept().await;
+            }
+        });
+        let ok_stat = probe_carrier_tcping(
+            &addr.to_string(),
+            3,
+            Duration::from_millis(10),
+            Duration::from_millis(500),
+        )
+        .await;
+        let _ = accept_task.await;
+        assert_eq!(ok_stat.loss_percent, 0.0);
+        assert!(ok_stat.avg_ms.is_some());
+
+        // Bind then drop to obtain an immediately closed port
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let lost_stat = probe_carrier_tcping(
+            &closed_addr.to_string(),
+            2,
+            Duration::from_millis(10),
+            Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(lost_stat.loss_percent, 100.0);
+        assert_eq!(lost_stat.avg_ms, None);
     }
 }

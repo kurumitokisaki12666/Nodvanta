@@ -195,6 +195,47 @@
   text-overflow: ellipsis;
 }
 
+.row-sanwang {
+  margin-top: 2px;
+  font: 400 11px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 5px;
+}
+
+.row-sanwang b,
+.m-sanwang-line b {
+  font-weight: 500;
+}
+
+.sw-sep {
+  color: var(--border-strong);
+}
+
+.sw-ok {
+  color: var(--online);
+}
+
+.sw-warn {
+  color: var(--warn);
+}
+
+.sw-danger {
+  color: var(--danger);
+}
+
+.sw-muted {
+  color: var(--text-secondary);
+}
+
+.sw-dir-hint {
+  font: 400 11px var(--font-mono);
+  color: var(--text-muted);
+}
+
 .row-metric {
   display: grid;
   gap: 4px;
@@ -251,13 +292,24 @@
   padding: 10px 16px 14px 31px;
   border-top: 1px solid var(--border);
   background: var(--surface-subtle);
+  display: grid;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.row-drawer-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px 24px;
-  font-size: 12px;
-  color: var(--text-muted);
+}
+
+.drawer-sanwang-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .drawer-traffic {
@@ -364,6 +416,16 @@
   display: flex;
   flex-wrap: wrap;
   gap: 3px 8px;
+}
+
+.m-sanwang-line {
+  margin-top: -2px;
+  font: 400 11px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 5px;
 }
 
 .m-drawer {

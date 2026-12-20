@@ -168,7 +168,20 @@ fn validate_rule(input: &UpsertAlertRule) -> Result<(), &'static str> {
     }
     if !matches!(
         input.metric.as_str(),
-        "offline" | "cpu_high" | "memory_high" | "disk_high" | "traffic_quota" | "expiry_soon"
+        "offline"
+            | "cpu_high"
+            | "memory_high"
+            | "disk_high"
+            | "traffic_quota"
+            | "expiry_soon"
+            | "sanwang_ct_latency"
+            | "sanwang_cu_latency"
+            | "sanwang_cm_latency"
+            | "sanwang_any_latency"
+            | "sanwang_ct_loss"
+            | "sanwang_cu_loss"
+            | "sanwang_cm_loss"
+            | "sanwang_any_loss"
     ) {
         return Err("metric");
     }
@@ -177,7 +190,7 @@ fn validate_rule(input: &UpsertAlertRule) -> Result<(), &'static str> {
             return Err("node_id");
         }
     }
-    if !input.threshold.is_finite() || input.threshold < 0.0 || input.threshold > 10_000.0 {
+    if !input.threshold.is_finite() || input.threshold < -1.0 || input.threshold > 10_000.0 {
         return Err("threshold");
     }
     if input.duration_sec < 0 || input.duration_sec > 86_400 {
@@ -391,6 +404,70 @@ pub async fn evaluate_all_alerts(
                     } else {
                         None
                     }
+                }),
+                "sanwang_ct_latency"
+                | "sanwang_cu_latency"
+                | "sanwang_cm_latency"
+                | "sanwang_any_latency" => telemetry.as_ref().and_then(|t| {
+                    if *liveness != NodeLiveness::Online {
+                        return None;
+                    }
+                    let sw = t.sanwang.as_ref()?;
+                    let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
+                        match metric.as_str() {
+                            "sanwang_ct_latency" => [("电信", sw.ct.as_ref()), ("", None), ("", None)],
+                            "sanwang_cu_latency" => [("联通", sw.cu.as_ref()), ("", None), ("", None)],
+                            "sanwang_cm_latency" => [("移动", sw.cm.as_ref()), ("", None), ("", None)],
+                            _ => [
+                                ("电信", sw.ct.as_ref()),
+                                ("联通", sw.cu.as_ref()),
+                                ("移动", sw.cm.as_ref()),
+                            ],
+                        };
+                    for (label, stat_opt) in candidates {
+                        if let Some(stat) = stat_opt {
+                            if let Some(avg) = stat.avg_ms {
+                                if avg > threshold {
+                                    return Some(format!(
+                                        "Node '{}' {} TCPing latency is {:.1}ms (threshold > {:.1}ms).",
+                                        node_id, label, avg, threshold
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    None
+                }),
+                "sanwang_ct_loss"
+                | "sanwang_cu_loss"
+                | "sanwang_cm_loss"
+                | "sanwang_any_loss" => telemetry.as_ref().and_then(|t| {
+                    if *liveness != NodeLiveness::Online {
+                        return None;
+                    }
+                    let sw = t.sanwang.as_ref()?;
+                    let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
+                        match metric.as_str() {
+                            "sanwang_ct_loss" => [("电信", sw.ct.as_ref()), ("", None), ("", None)],
+                            "sanwang_cu_loss" => [("联通", sw.cu.as_ref()), ("", None), ("", None)],
+                            "sanwang_cm_loss" => [("移动", sw.cm.as_ref()), ("", None), ("", None)],
+                            _ => [
+                                ("电信", sw.ct.as_ref()),
+                                ("联通", sw.cu.as_ref()),
+                                ("移动", sw.cm.as_ref()),
+                            ],
+                        };
+                    for (label, stat_opt) in candidates {
+                        if let Some(stat) = stat_opt {
+                            if stat.loss_percent > threshold {
+                                return Some(format!(
+                                    "Node '{}' {} packet loss is {:.1}% (threshold > {:.1}%).",
+                                    node_id, label, stat.loss_percent, threshold
+                                ));
+                            }
+                        }
+                    }
+                    None
                 }),
                 _ => None,
             };

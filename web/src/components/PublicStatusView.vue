@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { Lang } from '../i18n'
+import MetricChart from './MetricChart.vue'
 
 type PublicTraffic = {
   rx_bytes: number
@@ -8,6 +9,41 @@ type PublicTraffic = {
   total_bytes: number
   quota_bytes: number | null
   reset_day: number | null
+}
+
+type PublicSanwangCarrier = {
+  avg_ms: number | null
+  loss_percent: number
+}
+
+type PublicSanwang = {
+  ct: PublicSanwangCarrier | null
+  cu: PublicSanwangCarrier | null
+  cm: PublicSanwangCarrier | null
+}
+
+type PublicThresholds = {
+  disk_warn_percent: number
+  disk_danger_percent: number
+  latency_warn_ms: number
+  latency_danger_ms: number
+  loss_warn_percent: number
+  loss_danger_percent: number
+}
+
+type SanwangPoint = {
+  ts: number
+  avg_ms: number | null
+  loss_percent: number
+}
+
+type SanwangSeries = {
+  node_id: string
+  range: string
+  bucket_seconds: number
+  ct: SanwangPoint[]
+  cu: SanwangPoint[]
+  cm: SanwangPoint[]
 }
 
 type SparkPoint = {
@@ -43,6 +79,7 @@ type PublicNode = {
   provider: string | null
   os_name: string | null
   arch: string | null
+  sanwang: PublicSanwang | null
   sparkline: SparkPoint[]
 }
 
@@ -60,6 +97,7 @@ type PublicCheck = {
 type PublicStatus = {
   enabled: boolean
   generated_at: string
+  thresholds?: PublicThresholds
   summary: {
     total_nodes: number
     online_nodes: number
@@ -96,6 +134,16 @@ const data = ref<PublicStatus | null>(null)
 const error = ref('')
 const loading = ref(true)
 const expandedIds = ref<Set<string>>(new Set())
+const sanwangHistory = ref<Record<string, SanwangSeries>>({})
+
+const thresholds = computed<PublicThresholds>(() => ({
+  disk_warn_percent: data.value?.thresholds?.disk_warn_percent ?? 80,
+  disk_danger_percent: data.value?.thresholds?.disk_danger_percent ?? 90,
+  latency_warn_ms: data.value?.thresholds?.latency_warn_ms ?? 100,
+  latency_danger_ms: data.value?.thresholds?.latency_danger_ms ?? 200,
+  loss_warn_percent: data.value?.thresholds?.loss_warn_percent ?? 0,
+  loss_danger_percent: data.value?.thresholds?.loss_danger_percent ?? 10,
+}))
 
 // Track data transitions for purposeful motion without flicker
 const prevStatusMap = new Map<string, string>()
@@ -112,8 +160,12 @@ const themeLabel = computed(() => {
 })
 
 function anomalyRank(n: PublicNode): number {
+  const th = thresholds.value
   if (n.status === 'offline') return 0
-  if ((n.disk_percent != null && n.disk_percent > 85) || (n.days_until_expiry != null && n.days_until_expiry < 7)) {
+  if (
+    (n.disk_percent != null && n.disk_percent >= th.disk_warn_percent) ||
+    (n.days_until_expiry != null && n.days_until_expiry < 7)
+  ) {
     return 1
   }
   if (n.status === 'suspected') return 2
@@ -121,10 +173,15 @@ function anomalyRank(n: PublicNode): number {
 }
 
 function anomalyClass(n: PublicNode): string {
-  if (n.status === 'offline' || (n.disk_percent != null && n.disk_percent >= 90) || (n.days_until_expiry != null && n.days_until_expiry < 7)) {
+  const th = thresholds.value
+  if (
+    n.status === 'offline' ||
+    (n.disk_percent != null && n.disk_percent >= th.disk_danger_percent) ||
+    (n.days_until_expiry != null && n.days_until_expiry < 7)
+  ) {
     return 'is-anomaly-danger'
   }
-  if (n.status === 'suspected' || (n.disk_percent != null && n.disk_percent > 85)) {
+  if (n.status === 'suspected' || (n.disk_percent != null && n.disk_percent >= th.disk_warn_percent)) {
     return 'is-anomaly-warn'
   }
   return ''
@@ -139,12 +196,88 @@ const sortedNodes = computed(() => {
   })
 })
 
+async function loadNodeSanwang(id: string) {
+  try {
+    const r = await fetch(`/api/v1/public/nodes/${encodeURIComponent(id)}/sanwang?range=24h`)
+    if (r.ok) {
+      sanwangHistory.value = { ...sanwangHistory.value, [id]: (await r.json()) as SanwangSeries }
+    }
+  } catch {
+    // ignore optional chart fetch failure
+  }
+}
+
 function toggleExpand(id: string) {
   const next = new Set(expandedIds.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
+  if (next.has(id)) {
+    next.delete(id)
+  } else {
+    next.add(id)
+    if (!sanwangHistory.value[id]) {
+      void loadNodeSanwang(id)
+    }
+  }
   expandedIds.value = next
 }
+
+function latencyClass(ms: number | null | undefined): string {
+  if (ms == null) return 'sw-danger'
+  if (ms > thresholds.value.latency_danger_ms) return 'sw-danger'
+  if (ms >= thresholds.value.latency_warn_ms) return 'sw-warn'
+  return 'sw-ok'
+}
+
+function lossClass(loss: number | null | undefined): string {
+  if (loss == null) return ''
+  if (loss > thresholds.value.loss_danger_percent) return 'sw-danger'
+  if (loss > thresholds.value.loss_warn_percent) return 'sw-warn'
+  return 'sw-muted'
+}
+
+function fmtLatency(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—'
+  return `${Math.round(ms)}ms`
+}
+
+function fmtLoss(loss: number | null | undefined): string {
+  if (loss == null || !Number.isFinite(loss)) return '—'
+  return `${Number.isInteger(loss) ? loss : loss.toFixed(0)}%`
+}
+
+function hasAnySanwang(sw: PublicSanwang | null | undefined): boolean {
+  return Boolean(sw && (sw.ct || sw.cu || sw.cm))
+}
+
+function buildSanwangChart(series: SanwangSeries | undefined) {
+  if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
+  const tsSet = new Set<number>()
+  for (const p of [...series.ct, ...series.cu, ...series.cm]) tsSet.add(p.ts)
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b)
+  const pickVal = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
+    const map = new Map<number, number>()
+    for (const p of arr) {
+      const v = key === 'avg_ms' ? (p.avg_ms ?? 0) : p.loss_percent
+      map.set(p.ts, v)
+    }
+    return timestamps.map(t => map.get(t) ?? 0)
+  }
+  return {
+    timestamps,
+    latencySeries: [
+      { label: isZh.value ? '电信 (ms)' : 'CT (ms)', color: '#22c55e', values: pickVal(series.ct, 'avg_ms') },
+      { label: isZh.value ? '联通 (ms)' : 'CU (ms)', color: '#60a5fa', values: pickVal(series.cu, 'avg_ms') },
+      { label: isZh.value ? '移动 (ms)' : 'CM (ms)', color: '#f59e0b', values: pickVal(series.cm, 'avg_ms') },
+    ],
+    lossSeries: [
+      { label: isZh.value ? '电信丢包 (%)' : 'CT Loss (%)', color: '#22c55e', values: pickVal(series.ct, 'loss_percent') },
+      { label: isZh.value ? '联通丢包 (%)' : 'CU Loss (%)', color: '#60a5fa', values: pickVal(series.cu, 'loss_percent') },
+      { label: isZh.value ? '移动丢包 (%)' : 'CM Loss (%)', color: '#f59e0b', values: pickVal(series.cm, 'loss_percent') },
+    ],
+  }
+}
+
+const fmtMsVal = (v: number) => `${Math.round(v)} ms`
+const fmtPctVal = (v: number) => `${v.toFixed(0)}%`
 
 function fmtBytes(n: number | null | undefined, compact = false): string {
   if (n == null || !Number.isFinite(n)) return '—'
@@ -206,10 +339,10 @@ function statusText(status: string): string {
   return status.charAt(0).toUpperCase() + status.slice(1)
 }
 
-function barLevel(pct: number | null | undefined, isCpu = false): string {
+function barLevel(pct: number | null | undefined, isCpu = false, warnAt = 80, dangerAt = 90): string {
   if (pct == null) return isCpu ? 'is-cpu' : ''
-  if (pct >= 90) return 'danger'
-  if (pct >= 80) return 'warn'
+  if (pct >= dangerAt) return 'danger'
+  if (pct >= warnAt) return 'warn'
   return isCpu ? 'is-cpu' : ''
 }
 
@@ -346,6 +479,8 @@ onMounted(() => {
           {{ isZh ? '本月流量' : 'Traffic' }}
           <strong>{{ fmtBytes(data.summary.total_monthly_traffic_bytes) }}</strong>
         </span>
+        <span class="status-summary-dot">·</span>
+        <span class="sw-dir-hint">{{ isZh ? '三网探测：机器 → 国内 (TCPing)' : 'Carrier probe: Node → CN (TCPing)' }}</span>
       </section>
 
       <!-- Incidents (shown only when non-empty) -->
@@ -404,6 +539,22 @@ onMounted(() => {
                     <template v-if="n.os_name">{{ n.os_name }}</template>
                     <template v-if="!n.provider && !n.os_name">{{ statusText(n.status) }}</template>
                   </div>
+                  <div v-if="hasAnySanwang(n.sanwang)" class="row-sanwang" :title="isZh ? '探测方向：机器 → 国内 (TCPing)' : 'Direction: Node → CN (TCPing)'">
+                    <span v-if="n.sanwang?.ct">
+                      {{ isZh ? '电信' : 'CT' }}
+                      <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
+                    </span>
+                    <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
+                    <span v-if="n.sanwang?.cu">
+                      {{ isZh ? '联通' : 'CU' }}
+                      <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
+                    </span>
+                    <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
+                    <span v-if="n.sanwang?.cm">
+                      {{ isZh ? '移动' : 'CM' }}
+                      <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -438,7 +589,7 @@ onMounted(() => {
                   </span>
                 </div>
                 <div class="bar-track">
-                  <div class="bar-fill" :class="barLevel(n.disk_percent)" :style="{ width: `${Math.min(100, n.disk_percent ?? 0)}%` }"></div>
+                  <div class="bar-fill" :class="barLevel(n.disk_percent, false, thresholds.disk_warn_percent, thresholds.disk_danger_percent)" :style="{ width: `${Math.min(100, n.disk_percent ?? 0)}%` }"></div>
                 </div>
               </div>
 
@@ -464,22 +615,42 @@ onMounted(() => {
 
             <!-- Inline Detail Drawer -->
             <div v-if="expandedIds.has(n.id)" class="row-drawer">
-              <div v-if="n.monthly_traffic" class="drawer-traffic">
-                <div>
-                  {{ isZh ? '本月流量' : 'Monthly Traffic' }}:
-                  <strong class="num">{{ fmtBytes(n.monthly_traffic.total_bytes) }}</strong>
-                  <template v-if="n.monthly_traffic.quota_bytes"> / {{ fmtBytes(n.monthly_traffic.quota_bytes) }}</template>
-                  <template v-if="n.monthly_traffic.reset_day"> · {{ isZh ? `每月${n.monthly_traffic.reset_day}日重置` : `resets day ${n.monthly_traffic.reset_day}` }}</template>
+              <div class="row-drawer-top">
+                <div v-if="n.monthly_traffic" class="drawer-traffic">
+                  <div>
+                    {{ isZh ? '本月已用' : 'Monthly Traffic' }}:
+                    <strong class="num">{{ fmtBytes(n.monthly_traffic.total_bytes) }}</strong>
+                    <template v-if="n.monthly_traffic.quota_bytes">
+                      / {{ isZh ? '配额' : 'Quota' }} {{ fmtBytes(n.monthly_traffic.quota_bytes) }}
+                      ({{ trafficPct(n.monthly_traffic)?.toFixed(0) }}%)
+                    </template>
+                    <template v-if="n.monthly_traffic.reset_day"> · {{ isZh ? `每月${n.monthly_traffic.reset_day}日重置` : `resets day ${n.monthly_traffic.reset_day}` }}</template>
+                  </div>
+                  <div v-if="trafficPct(n.monthly_traffic) != null" class="bar-track">
+                    <div class="bar-fill" :class="barLevel(trafficPct(n.monthly_traffic), false, 80, 95)" :style="{ width: `${trafficPct(n.monthly_traffic) ?? 0}%` }"></div>
+                  </div>
                 </div>
-                <div v-if="trafficPct(n.monthly_traffic) != null" class="bar-track">
-                  <div class="bar-fill" :class="barLevel(trafficPct(n.monthly_traffic))" :style="{ width: `${trafficPct(n.monthly_traffic) ?? 0}%` }"></div>
+                <div class="drawer-meta">
+                  <span>{{ isZh ? '状态' : 'Status' }}: {{ statusText(n.status) }}</span>
+                  <span v-if="n.load_avg">{{ isZh ? '完整负载' : 'Load' }}: {{ n.load_avg.map(v => v.toFixed(2)).join(' / ') }}</span>
+                  <span v-if="n.arch">{{ isZh ? '架构' : 'Arch' }}: {{ n.arch }}</span>
+                  <span v-if="n.expires_on">{{ isZh ? '到期日' : 'Expires' }}: {{ n.expires_on }}</span>
                 </div>
               </div>
-              <div class="drawer-meta">
-                <span>{{ isZh ? '状态' : 'Status' }}: {{ statusText(n.status) }}</span>
-                <span v-if="n.load_avg">{{ isZh ? '完整负载' : 'Load' }}: {{ n.load_avg.map(v => v.toFixed(2)).join(' / ') }}</span>
-                <span v-if="n.arch">{{ isZh ? '架构' : 'Arch' }}: {{ n.arch }}</span>
-                <span v-if="n.expires_on">{{ isZh ? '到期日' : 'Expires' }}: {{ n.expires_on }}</span>
+              <div v-if="sanwangHistory[n.id] && buildSanwangChart(sanwangHistory[n.id]).timestamps.length" class="drawer-sanwang-charts">
+                <MetricChart
+                  :title="isZh ? '三网 24h 延迟（机器 → 国内）' : '3-Carrier 24h Latency (Node → CN)'"
+                  :timestamps="buildSanwangChart(sanwangHistory[n.id]).timestamps"
+                  :series="buildSanwangChart(sanwangHistory[n.id]).latencySeries"
+                  :format-value="fmtMsVal"
+                />
+                <MetricChart
+                  :title="isZh ? '三网 24h 丢包率（机器 → 国内）' : '3-Carrier 24h Loss (Node → CN)'"
+                  :timestamps="buildSanwangChart(sanwangHistory[n.id]).timestamps"
+                  :series="buildSanwangChart(sanwangHistory[n.id]).lossSeries"
+                  :fixed-max="100"
+                  :format-value="fmtPctVal"
+                />
               </div>
             </div>
           </div>
@@ -526,7 +697,7 @@ onMounted(() => {
               <div class="m-bar-line">
                 <span class="m-bar-label">{{ isZh ? '磁盘' : 'Disk' }}</span>
                 <div class="bar-track">
-                  <div class="bar-fill" :class="barLevel(n.disk_percent)" :style="{ width: `${Math.min(100, n.disk_percent ?? 0)}%` }"></div>
+                  <div class="bar-fill" :class="barLevel(n.disk_percent, false, thresholds.disk_warn_percent, thresholds.disk_danger_percent)" :style="{ width: `${Math.min(100, n.disk_percent ?? 0)}%` }"></div>
                 </div>
                 <span class="m-bar-val">
                   {{ n.disk_total_bytes ? `${fmtBytes(n.disk_used_bytes, true)}/${fmtBytes(n.disk_total_bytes, true)}` : '—' }}
@@ -546,22 +717,43 @@ onMounted(() => {
               </template>
             </div>
 
+            <div v-if="hasAnySanwang(n.sanwang)" class="m-sanwang-line">
+              <span v-if="n.sanwang?.ct">
+                {{ isZh ? '电信' : 'CT' }} <b :class="latencyClass(n.sanwang.ct.avg_ms)">{{ fmtLatency(n.sanwang.ct.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.ct.loss_percent)">{{ fmtLoss(n.sanwang.ct.loss_percent) }}</b>
+              </span>
+              <span v-if="n.sanwang?.ct && n.sanwang?.cu" class="sw-sep">·</span>
+              <span v-if="n.sanwang?.cu">
+                {{ isZh ? '联通' : 'CU' }} <b :class="latencyClass(n.sanwang.cu.avg_ms)">{{ fmtLatency(n.sanwang.cu.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cu.loss_percent)">{{ fmtLoss(n.sanwang.cu.loss_percent) }}</b>
+              </span>
+              <span v-if="(n.sanwang?.ct || n.sanwang?.cu) && n.sanwang?.cm" class="sw-sep">·</span>
+              <span v-if="n.sanwang?.cm">
+                {{ isZh ? '移动' : 'CM' }} <b :class="latencyClass(n.sanwang.cm.avg_ms)">{{ fmtLatency(n.sanwang.cm.avg_ms) }}</b>/<b :class="lossClass(n.sanwang.cm.loss_percent)">{{ fmtLoss(n.sanwang.cm.loss_percent) }}</b>
+              </span>
+            </div>
+
             <!-- Tap-to-expand secondary details -->
             <div v-if="expandedIds.has(n.id)" class="m-drawer">
               <div v-if="n.provider || n.os_name">
                 {{ [n.provider, n.os_name, n.arch].filter(Boolean).join(' · ') }}
               </div>
               <div v-if="n.monthly_traffic">
-                {{ isZh ? '本月流量' : 'Traffic' }}: {{ fmtBytes(n.monthly_traffic.total_bytes) }}
-                <template v-if="n.monthly_traffic.quota_bytes"> / {{ fmtBytes(n.monthly_traffic.quota_bytes) }}</template>
+                {{ isZh ? '本月已用' : 'Traffic' }}: {{ fmtBytes(n.monthly_traffic.total_bytes) }}
+                <template v-if="n.monthly_traffic.quota_bytes"> / {{ fmtBytes(n.monthly_traffic.quota_bytes) }} ({{ trafficPct(n.monthly_traffic)?.toFixed(0) }}%)</template>
                 <div v-if="trafficPct(n.monthly_traffic) != null" class="bar-track" style="margin-top: 4px">
-                  <div class="bar-fill" :class="barLevel(trafficPct(n.monthly_traffic))" :style="{ width: `${trafficPct(n.monthly_traffic) ?? 0}%` }"></div>
+                  <div class="bar-fill" :class="barLevel(trafficPct(n.monthly_traffic), false, 80, 95)" :style="{ width: `${trafficPct(n.monthly_traffic) ?? 0}%` }"></div>
                 </div>
               </div>
               <svg v-if="n.sparkline.length >= 2" viewBox="0 0 260 36" preserveAspectRatio="none" class="m-spark">
                 <polyline :points="sparkPath(n.sparkline, p => p.cpu_percent, 260, 36)" fill="none" stroke="var(--accent)" stroke-width="1.6" />
                 <polyline :points="sparkPath(n.sparkline, p => p.mem_percent, 260, 36)" fill="none" stroke="var(--spark-secondary)" stroke-width="1.2" stroke-dasharray="3 2" />
               </svg>
+              <MetricChart
+                v-if="sanwangHistory[n.id] && buildSanwangChart(sanwangHistory[n.id]).timestamps.length"
+                :title="isZh ? '三网 24h 延迟（机器 → 国内）' : '3-Carrier 24h Latency (Node → CN)'"
+                :timestamps="buildSanwangChart(sanwangHistory[n.id]).timestamps"
+                :series="buildSanwangChart(sanwangHistory[n.id]).latencySeries"
+                :format-value="fmtMsVal"
+              />
             </div>
           </article>
         </section>
@@ -604,7 +796,7 @@ onMounted(() => {
       </template>
 
       <footer class="footer">
-        <span>Nodvanta v0.7.0</span>
+        <span>Nodvanta v0.8.0</span>
         <span>{{ isZh ? '克制监控 · 实时数据' : 'Restrained monitoring' }}</span>
       </footer>
     </template>

@@ -5,7 +5,10 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
-use nodvanta_common::{valid_node_id, MonthlyTrafficSummary, NodeMetadata, Telemetry};
+use nodvanta_common::{
+    valid_node_id, MonthlyTrafficSummary, NodeMetadata, SanwangCarrierStat, SanwangTelemetry,
+    Telemetry,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -34,6 +37,23 @@ pub struct MetricsSeries {
     pub range: String,
     pub bucket_seconds: i64,
     pub points: Vec<MetricPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SanwangPoint {
+    pub ts: i64,
+    pub avg_ms: Option<f64>,
+    pub loss_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SanwangSeries {
+    pub node_id: String,
+    pub range: String,
+    pub bucket_seconds: i64,
+    pub ct: Vec<SanwangPoint>,
+    pub cu: Vec<SanwangPoint>,
+    pub cm: Vec<SanwangPoint>,
 }
 
 #[derive(Deserialize)]
@@ -277,7 +297,178 @@ pub async fn cleanup_expired_metrics(db: &SqlitePool, now: DateTime<Utc>) -> any
             .execute(db)
             .await?
             .rows_affected();
+    deleted += sqlx::query("DELETE FROM node_sanwang_raw WHERE ts < ?")
+        .bind(now_ts - raw_hours * 3600)
+        .execute(db)
+        .await?
+        .rows_affected();
+    deleted += sqlx::query("DELETE FROM node_sanwang_hourly WHERE bucket_ts < ?")
+        .bind(now_ts - h1_days * 86400)
+        .execute(db)
+        .await?
+        .rows_affected();
     Ok(deleted)
+}
+
+pub async fn record_sanwang_sample(
+    db: &SqlitePool,
+    node_id: &str,
+    sanwang: &SanwangTelemetry,
+) -> anyhow::Result<()> {
+    let carriers: [(&str, Option<&SanwangCarrierStat>); 3] = [
+        ("ct", sanwang.ct.as_ref()),
+        ("cu", sanwang.cu.as_ref()),
+        ("cm", sanwang.cm.as_ref()),
+    ];
+    for (carrier, stat_opt) in carriers {
+        let Some(stat) = stat_opt else {
+            continue;
+        };
+        let ts = stat.observed_at.timestamp();
+        // Deduplicate repeated heartbeats carrying the same 60s probe snapshot
+        let exists: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM node_sanwang_raw WHERE node_id = ? AND carrier = ? AND ts = ? LIMIT 1",
+        )
+        .bind(node_id)
+        .bind(carrier)
+        .bind(ts)
+        .fetch_optional(db)
+        .await?;
+        if exists.is_some() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO node_sanwang_raw(node_id, carrier, ts, avg_ms, min_ms, max_ms, loss_percent)
+             VALUES(?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(node_id)
+        .bind(carrier)
+        .bind(ts)
+        .bind(stat.avg_ms)
+        .bind(stat.min_ms)
+        .bind(stat.max_ms)
+        .bind(stat.loss_percent)
+        .execute(db)
+        .await?;
+
+        let bucket_ts = (ts / 3600) * 3600;
+        sqlx::query(
+            "INSERT INTO node_sanwang_hourly(node_id, carrier, bucket_ts, samples, avg_ms, loss_avg)
+             VALUES(?, ?, ?, 1, ?, ?)
+             ON CONFLICT(node_id, carrier, bucket_ts) DO UPDATE SET
+                avg_ms = CASE
+                    WHEN excluded.avg_ms IS NULL THEN node_sanwang_hourly.avg_ms
+                    WHEN node_sanwang_hourly.avg_ms IS NULL THEN excluded.avg_ms
+                    ELSE (node_sanwang_hourly.avg_ms * node_sanwang_hourly.samples + excluded.avg_ms) / (node_sanwang_hourly.samples + 1)
+                END,
+                loss_avg = (node_sanwang_hourly.loss_avg * node_sanwang_hourly.samples + excluded.loss_avg) / (node_sanwang_hourly.samples + 1),
+                samples = node_sanwang_hourly.samples + 1",
+        )
+        .bind(node_id)
+        .bind(carrier)
+        .bind(bucket_ts)
+        .bind(stat.avg_ms)
+        .bind(stat.loss_percent)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn get_node_sanwang(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<MetricsQuery>,
+) -> Result<Json<SanwangSeries>, StatusCode> {
+    if !valid_node_id(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM nodes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if exists.is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let range = query.range.as_deref().unwrap_or("24h");
+    let now_ts = Utc::now().timestamp();
+    let (span_sec, bucket_sec) = match range {
+        "6h" => (6 * 3600i64, 0i64),
+        "24h" => (24 * 3600, 0),
+        "7d" => (7 * 86400, 3600),
+        "30d" => (30 * 86400, 3600),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let since = now_ts - span_sec;
+
+    let mut ct = Vec::new();
+    let mut cu = Vec::new();
+    let mut cm = Vec::new();
+
+    if bucket_sec == 0 {
+        let rows = sqlx::query_as::<_, (String, i64, Option<f64>, f64)>(
+            "SELECT carrier, ts, avg_ms, loss_percent
+             FROM node_sanwang_raw
+             WHERE node_id = ? AND ts >= ?
+             ORDER BY ts ASC
+             LIMIT 4320",
+        )
+        .bind(&id)
+        .bind(since)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for (carrier, ts, avg_ms, loss_percent) in rows {
+            let pt = SanwangPoint {
+                ts,
+                avg_ms,
+                loss_percent,
+            };
+            match carrier.as_str() {
+                "ct" => ct.push(pt),
+                "cu" => cu.push(pt),
+                "cm" => cm.push(pt),
+                _ => {}
+            }
+        }
+    } else {
+        let rows = sqlx::query_as::<_, (String, i64, Option<f64>, f64)>(
+            "SELECT carrier, bucket_ts, avg_ms, loss_avg
+             FROM node_sanwang_hourly
+             WHERE node_id = ? AND bucket_ts >= ?
+             ORDER BY bucket_ts ASC
+             LIMIT 2160",
+        )
+        .bind(&id)
+        .bind(since)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for (carrier, ts, avg_ms, loss_percent) in rows {
+            let pt = SanwangPoint {
+                ts,
+                avg_ms,
+                loss_percent,
+            };
+            match carrier.as_str() {
+                "ct" => ct.push(pt),
+                "cu" => cu.push(pt),
+                "cm" => cm.push(pt),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(Json(SanwangSeries {
+        node_id: id,
+        range: range.to_owned(),
+        bucket_seconds: bucket_sec,
+        ct,
+        cu,
+        cm,
+    }))
 }
 
 pub async fn get_node_metrics(

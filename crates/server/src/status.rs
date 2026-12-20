@@ -1,11 +1,14 @@
 use crate::{alerts, consume_bucket, metrics, record_audit, AppState, PeerIp};
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
-use nodvanta_common::{valid_node_id, NodeMetadata, Telemetry};
+use nodvanta_common::{
+    valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CM_TARGET,
+    DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
@@ -26,6 +29,29 @@ pub struct PublicSparkPoint {
     pub mem_percent: f64,
     pub net_rx_bps: u64,
     pub net_tx_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicSanwangCarrier {
+    pub avg_ms: Option<f64>,
+    pub loss_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicSanwang {
+    pub ct: Option<PublicSanwangCarrier>,
+    pub cu: Option<PublicSanwangCarrier>,
+    pub cm: Option<PublicSanwangCarrier>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicThresholds {
+    pub disk_warn_percent: f64,
+    pub disk_danger_percent: f64,
+    pub latency_warn_ms: f64,
+    pub latency_danger_ms: f64,
+    pub loss_warn_percent: f64,
+    pub loss_danger_percent: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +80,7 @@ pub struct PublicNode {
     pub provider: Option<String>,
     pub os_name: Option<String>,
     pub arch: Option<String>,
+    pub sanwang: Option<PublicSanwang>,
     #[serde(default)]
     pub sparkline: Vec<PublicSparkPoint>,
 }
@@ -122,6 +149,7 @@ pub struct PublicStatusSummary {
 pub struct PublicStatusResponse {
     pub enabled: bool,
     pub generated_at: DateTime<Utc>,
+    pub thresholds: PublicThresholds,
     pub summary: PublicStatusSummary,
     pub nodes: Vec<PublicNode>,
     pub checks: Vec<PublicCheck>,
@@ -154,6 +182,61 @@ async fn read_bool_setting(db: &SqlitePool, key: &str, default_val: bool) -> boo
         .flatten()
         .map(|v| !v.eq_ignore_ascii_case("false"))
         .unwrap_or(default_val)
+}
+
+async fn read_string_setting(db: &SqlitePool, key: &str, default_val: &str) -> String {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_val.to_owned())
+}
+
+async fn read_f64_setting(db: &SqlitePool, key: &str, default_val: f64, min: f64, max: f64) -> f64 {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= min && *v <= max)
+        .unwrap_or(default_val)
+}
+
+pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfig {
+    let ct = read_string_setting(db, "sanwang_ct_target", DEFAULT_SANWANG_CT_TARGET).await;
+    let cu = read_string_setting(db, "sanwang_cu_target", DEFAULT_SANWANG_CU_TARGET).await;
+    let cm = read_string_setting(db, "sanwang_cm_target", DEFAULT_SANWANG_CM_TARGET).await;
+    let interval_sec = read_f64_setting(
+        db,
+        "sanwang_interval_sec",
+        DEFAULT_SANWANG_INTERVAL_SEC as f64,
+        10.0,
+        3600.0,
+    )
+    .await as u64;
+    SanwangTargetsConfig {
+        ct,
+        cu,
+        cm,
+        interval_sec,
+    }
+}
+
+pub async fn load_public_thresholds(db: &SqlitePool) -> PublicThresholds {
+    PublicThresholds {
+        disk_warn_percent: read_f64_setting(db, "disk_warn_percent", 80.0, 1.0, 99.0).await,
+        disk_danger_percent: read_f64_setting(db, "disk_danger_percent", 90.0, 1.0, 100.0).await,
+        latency_warn_ms: read_f64_setting(db, "latency_warn_ms", 100.0, 1.0, 5000.0).await,
+        latency_danger_ms: read_f64_setting(db, "latency_danger_ms", 200.0, 1.0, 10000.0).await,
+        loss_warn_percent: read_f64_setting(db, "loss_warn_percent", 0.0, 0.0, 100.0).await,
+        loss_danger_percent: read_f64_setting(db, "loss_danger_percent", 10.0, 0.0, 100.0).await,
+    }
 }
 
 async fn load_node_sparkline_1h(
@@ -262,6 +345,38 @@ pub async fn get_public_node_sparkline(
     Ok(Json(points))
 }
 
+pub async fn get_public_node_sanwang(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Path(id): Path<String>,
+    Query(query): Query<metrics::MetricsQuery>,
+) -> Result<Json<metrics::SanwangSeries>, StatusCode> {
+    if !consume_bucket(&state, &format!("pub_sw:{}", peer.0), 30.0, 1.0) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if !valid_node_id(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !read_bool_setting(&state.db, "public_status_enabled", true).await
+        || !read_bool_setting(&state.db, "public_show_sanwang", true).await
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let row: Option<(String,)> = sqlx::query_as("SELECT metadata FROM nodes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((meta_json,)) = row else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let meta: NodeMetadata = serde_json::from_str(&meta_json).unwrap_or_default();
+    if !meta.public {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    metrics::get_node_sanwang(State(state), Path(id), Query(query)).await
+}
+
 pub async fn get_public_status(
     State(state): State<AppState>,
     Extension(peer): Extension<PeerIp>,
@@ -276,6 +391,8 @@ pub async fn get_public_status(
     let show_os = read_bool_setting(&state.db, "public_show_os", true).await;
     let show_provider = read_bool_setting(&state.db, "public_show_provider", true).await;
     let show_expiry = read_bool_setting(&state.db, "public_show_expiry", true).await;
+    let show_sanwang = read_bool_setting(&state.db, "public_show_sanwang", true).await;
+    let thresholds = load_public_thresholds(&state.db).await;
 
     let now = Utc::now();
     let now_ts = now.timestamp();
@@ -415,6 +532,28 @@ pub async fn get_public_status(
             (None, None)
         };
 
+        let sanwang = if show_sanwang {
+            telemetry
+                .as_ref()
+                .and_then(|t| t.sanwang.as_ref())
+                .map(|sw| PublicSanwang {
+                    ct: sw.ct.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
+                    cu: sw.cu.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
+                    cm: sw.cm.as_ref().map(|c| PublicSanwangCarrier {
+                        avg_ms: c.avg_ms,
+                        loss_percent: c.loss_percent,
+                    }),
+                })
+        } else {
+            None
+        };
+
         let sparkline = load_node_sparkline_1h(&state.db, &id, now_ts).await;
 
         nodes.push(PublicNode {
@@ -446,6 +585,7 @@ pub async fn get_public_status(
             provider,
             os_name,
             arch,
+            sanwang,
             sparkline,
         });
     }
@@ -556,6 +696,7 @@ pub async fn get_public_status(
     Ok(Json(PublicStatusResponse {
         enabled: true,
         generated_at: now,
+        thresholds,
         summary,
         nodes,
         checks,

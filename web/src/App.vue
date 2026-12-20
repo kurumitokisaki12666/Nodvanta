@@ -66,6 +66,11 @@ type Telemetry = {
   arch?: string
   agent_version?: string
   containers?: { id: string; name: string; status: string; cpu_percent: number; mem_usage: string }[]
+  sanwang?: {
+    ct?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    cu?: { avg_ms: number | null; loss_percent: number; target: string } | null
+    cm?: { avg_ms: number | null; loss_percent: number; target: string } | null
+  } | null
 }
 type Node = {
   id: string
@@ -92,6 +97,19 @@ type MetricsSeries = {
   range: string
   bucket_seconds: number
   points: MetricPoint[]
+}
+type SanwangPoint = {
+  ts: number
+  avg_ms: number | null
+  loss_percent: number
+}
+type SanwangSeries = {
+  node_id: string
+  range: string
+  bucket_seconds: number
+  ct: SanwangPoint[]
+  cu: SanwangPoint[]
+  cm: SanwangPoint[]
 }
 type SessionInfo = {
   id: string
@@ -260,19 +278,58 @@ async function openNodeDetail(node: Node) {
   await loadNodeMetrics()
 }
 
+const sanwangSeries = ref<SanwangSeries | null>(null)
+
 async function loadNodeMetrics() {
   if (!selectedNodeId.value || !loggedIn.value) return
   metricsLoading.value = true
   try {
-    const r = await request(
-      `/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/metrics?range=${metricRange.value}`,
-    )
+    const swRange = metricRange.value === '1h' ? '24h' : metricRange.value
+    const [r, swr] = await Promise.all([
+      request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/metrics?range=${metricRange.value}`),
+      request(`/api/v1/nodes/${encodeURIComponent(selectedNodeId.value)}/sanwang?range=${swRange}`),
+    ])
     metricsSeries.value = (await r.json()) as MetricsSeries
+    sanwangSeries.value = (await swr.json()) as SanwangSeries
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to load metrics history'
   } finally {
     metricsLoading.value = false
   }
+}
+
+const sanwangChart = computed(() => {
+  const s = sanwangSeries.value
+  if (!s) return { timestamps: [] as number[], latency: [], loss: [] }
+  const tsSet = new Set<number>()
+  for (const p of [...s.ct, ...s.cu, ...s.cm]) tsSet.add(p.ts)
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b)
+  const pick = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
+    const m = new Map<number, number>()
+    for (const p of arr) m.set(p.ts, key === 'avg_ms' ? (p.avg_ms ?? 0) : p.loss_percent)
+    return timestamps.map(t => m.get(t) ?? 0)
+  }
+  return {
+    timestamps,
+    latency: [
+      { label: '电信 (ms)', color: '#22c55e', values: pick(s.ct, 'avg_ms') },
+      { label: '联通 (ms)', color: '#60a5fa', values: pick(s.cu, 'avg_ms') },
+      { label: '移动 (ms)', color: '#f59e0b', values: pick(s.cm, 'avg_ms') },
+    ],
+    loss: [
+      { label: '电信丢包 (%)', color: '#22c55e', values: pick(s.ct, 'loss_percent') },
+      { label: '联通丢包 (%)', color: '#60a5fa', values: pick(s.cu, 'loss_percent') },
+      { label: '移动丢包 (%)', color: '#f59e0b', values: pick(s.cm, 'loss_percent') },
+    ],
+  }
+})
+
+const fmtMs = (v: number) => `${Math.round(v)} ms`
+const fmtLossPct = (v: number) => `${v.toFixed(0)}%`
+const fmtCarrierCell = (c?: { avg_ms: number | null; loss_percent: number } | null) => {
+  if (!c) return '—'
+  const ms = c.avg_ms != null ? `${Math.round(c.avg_ms)}ms` : '—'
+  return `${ms}/${c.loss_percent.toFixed(0)}%`
 }
 
 function setMetricRange(range: TimeRange) {
@@ -848,6 +905,21 @@ onMounted(() => {
             <MetricChart title="Memory Utilization (%)" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
             <MetricChart title="Network Throughput (B/s)" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
             <MetricChart title="Disk Utilization (%)" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
+            <MetricChart
+              v-if="sanwangChart.timestamps.length"
+              title="三网延迟（机器 → 国内）"
+              :timestamps="sanwangChart.timestamps"
+              :series="sanwangChart.latency"
+              :format-value="fmtMs"
+            />
+            <MetricChart
+              v-if="sanwangChart.timestamps.length"
+              title="三网丢包率（机器 → 国内）"
+              :timestamps="sanwangChart.timestamps"
+              :series="sanwangChart.loss"
+              :fixed-max="100"
+              :format-value="fmtLossPct"
+            />
           </section>
 
           <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
@@ -1024,6 +1096,9 @@ onMounted(() => {
                         <small>
                           {{ node.metadata.region || node.telemetry?.os_name || (lang === 'zh' ? '尚未上报' : 'No heartbeat yet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
+                        </small>
+                        <small v-if="node.telemetry?.sanwang && (node.telemetry.sanwang.ct || node.telemetry.sanwang.cu || node.telemetry.sanwang.cm)">
+                          电信 {{ fmtCarrierCell(node.telemetry.sanwang.ct) }} · 联通 {{ fmtCarrierCell(node.telemetry.sanwang.cu) }} · 移动 {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}
                         </small>
                       </span>
                     </td>

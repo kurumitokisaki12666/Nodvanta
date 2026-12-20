@@ -74,6 +74,19 @@ const incForm = ref({
   status: 'investigating',
 })
 
+const probeSettings = ref({
+  sanwang_ct_target: '202.96.209.5:53',
+  sanwang_cu_target: '210.22.70.3:53',
+  sanwang_cm_target: '211.136.112.50:53',
+  sanwang_interval_sec: '60',
+  disk_warn_percent: '80',
+  disk_danger_percent: '90',
+  latency_warn_ms: '100',
+  latency_danger_ms: '200',
+  loss_warn_percent: '0',
+  loss_danger_percent: '10',
+})
+
 const historyTimestamps = computed(() => history.value.map(p => p.ts))
 const latencySeries = computed(() => [
   { label: 'Latency (ms)', color: '#83e5c0', values: history.value.map(p => p.latency_ms) },
@@ -97,6 +110,18 @@ async function loadAll() {
     checks.value = (await cr.json()) as ServiceCheck[]
     incidents.value = (await ir.json()) as Incident[]
     settings.value = (await sr.json()) as Record<string, string>
+    probeSettings.value = {
+      sanwang_ct_target: settings.value.sanwang_ct_target || '202.96.209.5:53',
+      sanwang_cu_target: settings.value.sanwang_cu_target || '210.22.70.3:53',
+      sanwang_cm_target: settings.value.sanwang_cm_target || '211.136.112.50:53',
+      sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
+      disk_warn_percent: settings.value.disk_warn_percent || '80',
+      disk_danger_percent: settings.value.disk_danger_percent || '90',
+      latency_warn_ms: settings.value.latency_warn_ms || '100',
+      latency_danger_ms: settings.value.latency_danger_ms || '200',
+      loss_warn_percent: settings.value.loss_warn_percent || '0',
+      loss_danger_percent: settings.value.loss_danger_percent || '10',
+    }
   } catch (e) {
     err.value = e instanceof Error ? e.message : 'Failed to load service checks'
   }
@@ -173,6 +198,21 @@ async function toggleSetting(key: string, currentDefault: boolean) {
     msg.value = `Updated ${key} = ${next}`
   } catch (e) {
     err.value = e instanceof Error ? e.message : 'Failed to update setting'
+  }
+}
+
+async function saveProbeSettings() {
+  err.value = ''
+  msg.value = ''
+  try {
+    await props.request('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify(probeSettings.value),
+    })
+    Object.assign(settings.value, probeSettings.value)
+    msg.value = '已保存三网目标与告警/展示阈值（Agent 下次心跳自动同步）。'
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Failed to save probe settings'
   }
 }
 
@@ -256,11 +296,34 @@ onMounted(() => {
       <button class="nav-pill" :class="{ active: settings.public_show_expiry !== 'false' }" @click="toggleSetting('public_show_expiry', true)">
         公开到期日: {{ settings.public_show_expiry !== 'false' ? '显示' : '隐藏' }}
       </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_sanwang !== 'false' }" @click="toggleSetting('public_show_sanwang', true)">
+        公开三网延迟: {{ settings.public_show_sanwang !== 'false' ? '显示' : '隐藏' }}
+      </button>
       <button class="nav-pill" :class="{ active: settings.allow_private_checks === 'true' }" @click="toggleSetting('allow_private_checks', false)">
         允许内网检测 (SSRF 放行): {{ settings.allow_private_checks === 'true' ? '已放行' : '默认拦截' }}
       </button>
       <a class="nav-pill" href="/status" target="_blank" rel="noopener">打开 /status ↗</a>
     </div>
+  </section>
+
+  <!-- SANWANG TARGETS & VISUAL THRESHOLDS -->
+  <section class="panel panel-body">
+    <div class="eyebrow">SANWANG TCPING · THRESHOLDS</div>
+    <h2>三网探测目标（机器 → 国内）与预警阈值</h2>
+    <p class="hint">修改三网目标 IP:端口 后，Agent 在下一次心跳响应中自动拉取并生效。磁盘/延迟/丢包阈值控制状态页标黄与标红。</p>
+    <form class="sec-form" @submit.prevent="saveProbeSettings">
+      <div class="form-grid">
+        <label>电信目标 (CT IP:Port)<input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5:53" /></label>
+        <label>联通目标 (CU IP:Port)<input v-model="probeSettings.sanwang_cu_target" required placeholder="210.22.70.3:53" /></label>
+        <label>移动目标 (CM IP:Port)<input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50:53" /></label>
+        <label>探测周期 (秒)<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>
+        <label>磁盘标黄阈值 (%)<input v-model="probeSettings.disk_warn_percent" type="number" min="1" max="99" /></label>
+        <label>磁盘标红阈值 (%)<input v-model="probeSettings.disk_danger_percent" type="number" min="1" max="100" /></label>
+        <label>延迟标黄阈值 (ms)<input v-model="probeSettings.latency_warn_ms" type="number" min="1" max="5000" /></label>
+        <label>延迟标红阈值 (ms)<input v-model="probeSettings.latency_danger_ms" type="number" min="1" max="10000" /></label>
+      </div>
+      <button class="add">保存配置</button>
+    </form>
   </section>
 
   <!-- ADD CHECK -->

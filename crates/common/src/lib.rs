@@ -18,6 +18,57 @@ pub struct MonthlyTrafficSummary {
     pub total_bytes: u64,
 }
 
+pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.209.5:53";
+pub const DEFAULT_SANWANG_CU_TARGET: &str = "210.22.70.3:53";
+pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.112.50:53";
+pub const DEFAULT_SANWANG_INTERVAL_SEC: u64 = 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SanwangCarrierStat {
+    pub avg_ms: Option<f64>,
+    pub min_ms: Option<f64>,
+    pub max_ms: Option<f64>,
+    pub loss_percent: f64,
+    pub target: String,
+    pub observed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SanwangTelemetry {
+    pub ct: Option<SanwangCarrierStat>,
+    pub cu: Option<SanwangCarrierStat>,
+    pub cm: Option<SanwangCarrierStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SanwangTargetsConfig {
+    pub ct: String,
+    pub cu: String,
+    pub cm: String,
+    #[serde(default = "default_sanwang_interval")]
+    pub interval_sec: u64,
+}
+
+fn default_sanwang_interval() -> u64 {
+    DEFAULT_SANWANG_INTERVAL_SEC
+}
+
+impl Default for SanwangTargetsConfig {
+    fn default() -> Self {
+        Self {
+            ct: DEFAULT_SANWANG_CT_TARGET.to_owned(),
+            cu: DEFAULT_SANWANG_CU_TARGET.to_owned(),
+            cm: DEFAULT_SANWANG_CM_TARGET.to_owned(),
+            interval_sec: DEFAULT_SANWANG_INTERVAL_SEC,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeartbeatResponse {
+    pub sanwang_targets: SanwangTargetsConfig,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ContainerStat {
     pub id: String,
@@ -75,6 +126,8 @@ pub struct Telemetry {
     pub agent_version: String,
     #[serde(default)]
     pub containers: Vec<ContainerStat>,
+    #[serde(default)]
+    pub sanwang: Option<SanwangTelemetry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +286,24 @@ impl Telemetry {
                 }
             }
         }
+        if let Some(ref sw) = self.sanwang {
+            for stat in [&sw.ct, &sw.cu, &sw.cm].into_iter().flatten() {
+                if !stat.loss_percent.is_finite() || !(0.0..=100.0).contains(&stat.loss_percent) {
+                    return Err("sanwang.loss_percent");
+                }
+                for ms in [stat.avg_ms, stat.min_ms, stat.max_ms]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !ms.is_finite() || ms < 0.0 || ms > 60_000.0 {
+                        return Err("sanwang.ms");
+                    }
+                }
+                if stat.target.len() > 128 || stat.target.chars().any(char::is_control) {
+                    return Err("sanwang.target");
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -277,6 +348,7 @@ mod tests {
             arch: "x86_64".into(),
             agent_version: "0.2.0".into(),
             containers: vec![],
+            sanwang: None,
         }
     }
 

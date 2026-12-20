@@ -301,6 +301,14 @@ onMounted(() => {
             <option value="disk_high">Disk Usage (%)</option>
             <option value="traffic_quota">Monthly Traffic Quota (%)</option>
             <option value="expiry_soon">Expiry Remaining (days)</option>
+            <option value="sanwang_any_loss">三网任意丢包率 (%)</option>
+            <option value="sanwang_any_latency">三网任意平均延迟 (ms)</option>
+            <option value="sanwang_ct_loss">电信丢包率 (%)</option>
+            <option value="sanwang_ct_latency">电信平均延迟 (ms)</option>
+            <option value="sanwang_cu_loss">联通丢包率 (%)</option>
+            <option value="sanwang_cu_latency">联通平均延迟 (ms)</option>
+            <option value="sanwang_cm_loss">移动丢包率 (%)</option>
+            <option value="sanwang_cm_latency">移动平均延迟 (ms)</option>
           </select>
         </label>
         <label>
@@ -310,7 +318,7 @@ onMounted(() => {
             <option v-for="nid in nodeIds" :key="nid" :value="nid">{{ nid }}</option>
           </select>
         </label>
-        <label v-if="ruleForm.metric !== 'offline'">Threshold<input v-model.number="ruleForm.threshold" type="number" step="0.1" min="0" /></label>
+        <label v-if="ruleForm.metric !== 'offline'">Threshold<input v-model.number="ruleForm.threshold" type="number" step="0.1" min="-1" /></label>
         <label>Sustained duration (sec)<input v-model.number="ruleForm.duration_sec" type="number" min="0" /></label>
         <label>Cooldown (sec)<input v-model.number="ruleForm.cooldown_sec" type="number" min="0" /></label>
       </div>
