@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2 - 2026-12-21
+- Replace letter marks and nested mobile layouts with a responsive status list, inline carrier loss and latency, per-resource usage, reporting age and a CPU trend.
+- Add a public-only 24h metrics view and UTC heartbeat coverage from hourly rollups. Empty days stay unknown. Kernel follows OS visibility. Mount paths and usage are opt-in.
+- Add keyboard disclosure, reduced motion and gap-aware carrier charts. Probe and alert behavior is unchanged.
+
 ## 0.8.1 - 2026-12-21
 - Native ICMP Three-Carrier Probing (Fix):
   - Replace TCPing default with native Rust ICMP Echo (`socket2` raw/dgram socket, no shelling out to `ping`), sending 10 echo requests per carrier at 200ms intervals (2s timeout) with per-carrier ICMP identifiers so concurrent CT/CU/CM probes never cross-talk.

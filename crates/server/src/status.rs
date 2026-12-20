@@ -58,7 +58,17 @@ pub struct PublicThresholds {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicMount {
+    pub mount_point: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicNode {
+    pub kernel: Option<String>,
+    pub mounts: Vec<PublicMount>,
+    pub daily: Vec<Option<f64>>,
     pub id: String,
     pub name: String,
     pub group_name: String,
@@ -325,22 +335,81 @@ async fn load_node_sparkline_1h(
         .collect()
 }
 
+// UTC hours with at least one heartbeat. Empty days have unknown availability.
+async fn daily_coverage(
+    db: &SqlitePool,
+    id: &str,
+    now: i64,
+) -> Result<Vec<Option<f64>>, StatusCode> {
+    let today = now / 86400;
+    let first = today - 89;
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT bucket_ts / 86400, COUNT(*), MIN(bucket_ts) FROM node_metrics_rollup
+         WHERE node_id=? AND bucket_sec=3600 AND bucket_ts BETWEEN ? AND ? AND samples>0
+         GROUP BY bucket_ts / 86400",
+    )
+    .bind(id)
+    .bind(first * 86400)
+    .bind(now)
+    .fetch_all(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut daily = vec![None; 90];
+    // Exclude hours before the first retained heartbeat on a newly observed node.
+    for (index, (day, count, earliest)) in rows.into_iter().enumerate() {
+        let start = if index == 0 && day > first {
+            earliest % 86400 / 3600
+        } else {
+            0
+        };
+        let hours = if day == today {
+            now % 86400 / 3600 + 1
+        } else {
+            24
+        };
+        daily[(day - first) as usize] = Some(100.0 * count as f64 / (hours - start) as f64);
+    }
+    Ok(daily)
+}
+
+pub async fn public_metrics(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Path(id): Path<String>,
+) -> Result<Json<metrics::MetricsSeries>, StatusCode> {
+    check_public_node(&state, &peer, &id).await?;
+    metrics::get_node_metrics(
+        State(state),
+        Path(id),
+        Query(metrics::MetricsQuery {
+            range: Some("24h".into()),
+        }),
+    )
+    .await
+}
+
 pub async fn get_public_node_sparkline(
     State(state): State<AppState>,
     Extension(peer): Extension<PeerIp>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<PublicSparkPoint>>, StatusCode> {
-    if !consume_bucket(&state, &format!("pub_spark:{}", peer.0), 30.0, 1.0) {
+    check_public_node(&state, &peer, &id).await?;
+    let points = load_node_sparkline_1h(&state.db, &id, Utc::now().timestamp()).await;
+    Ok(Json(points))
+}
+
+async fn check_public_node(state: &AppState, peer: &PeerIp, id: &str) -> Result<(), StatusCode> {
+    if !consume_bucket(state, &format!("pub_spark:{}", peer.0), 30.0, 1.0) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
-    if !valid_node_id(&id) {
+    if !valid_node_id(id) {
         return Err(StatusCode::BAD_REQUEST);
     }
     if !read_bool_setting(&state.db, "public_status_enabled", true).await {
         return Err(StatusCode::NOT_FOUND);
     }
     let row: Option<(String,)> = sqlx::query_as("SELECT metadata FROM nodes WHERE id = ?")
-        .bind(&id)
+        .bind(id)
         .fetch_optional(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -351,8 +420,7 @@ pub async fn get_public_node_sparkline(
     if !meta.public {
         return Err(StatusCode::NOT_FOUND);
     }
-    let points = load_node_sparkline_1h(&state.db, &id, Utc::now().timestamp()).await;
-    Ok(Json(points))
+    Ok(())
 }
 
 pub async fn get_public_node_sanwang(
@@ -399,6 +467,7 @@ pub async fn get_public_status(
     }
 
     let show_os = read_bool_setting(&state.db, "public_show_os", true).await;
+    let show_mounts = read_bool_setting(&state.db, "public_show_mounts", false).await;
     let show_provider = read_bool_setting(&state.db, "public_show_provider", true).await;
     let show_expiry = read_bool_setting(&state.db, "public_show_expiry", true).await;
     let show_sanwang = read_bool_setting(&state.db, "public_show_sanwang", true).await;
@@ -569,6 +638,22 @@ pub async fn get_public_status(
         let sparkline = load_node_sparkline_1h(&state.db, &id, now_ts).await;
 
         nodes.push(PublicNode {
+            daily: daily_coverage(&state.db, &id, now_ts).await?,
+            kernel: telemetry
+                .as_ref()
+                .filter(|_| show_os)
+                .map(|t| t.kernel_version.clone()),
+            mounts: telemetry
+                .as_ref()
+                .filter(|_| show_mounts)
+                .into_iter()
+                .flat_map(|t| &t.disks)
+                .map(|d| PublicMount {
+                    mount_point: d.mount_point.clone(),
+                    used_bytes: d.used_bytes,
+                    total_bytes: d.total_bytes,
+                })
+                .collect(),
             name: if meta.name.is_empty() {
                 id.clone()
             } else {

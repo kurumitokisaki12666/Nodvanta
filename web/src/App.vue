@@ -782,7 +782,6 @@ onMounted(() => {
 
   <main v-else-if="!loggedIn" class="auth-page">
     <form class="auth-card" @submit.prevent="login">
-      <div class="brand-mark">N</div>
       <p class="eyebrow">NODVANTA · {{ lang === 'zh' ? '管理员登录' : 'ADMIN' }}</p>
       <h1>{{ t('signIn') }}</h1>
       <p class="hint">{{ lang === 'zh' ? '登录以管理服务器探针、检测任务与告警规则。' : 'Sign in to manage your server probes.' }}</p>
@@ -800,7 +799,6 @@ onMounted(() => {
 
   <main v-else class="shell">
     <aside class="rail">
-      <div class="brand-mark">N</div>
       <div class="rail-icons">
         <button type="button" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">▦</button>
         <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>

@@ -1,6 +1,6 @@
-# 部署、升级与备份（0.8.1）
+# 部署、升级与备份（0.8.2）
 
-当前版本 `0.8.1` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、三网原生 ICMP/TCP 延迟与丢包探测、离线防抖与三网告警、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护），以及高密度克制深色/浅色/狂三公开状态页 `/status`。
+当前版本 `0.8.2` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、三网原生 ICMP/TCP 延迟与丢包探测、离线防抖与三网告警、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护），以及高密度克制深色/浅色/狂三公开状态页 `/status`。
 
 ## 公开状态页与隐私边界（`/status`）
 

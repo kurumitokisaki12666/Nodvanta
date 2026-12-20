@@ -58,16 +58,6 @@ code,
   flex-shrink: 0;
 }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: grid;
-  place-items: center;
-  font: 700 14px var(--font-mono);
-  color: #ffffff;
-  background: var(--accent);
-}
 
 .rail-icons {
   display: grid;
@@ -751,9 +741,6 @@ td small {
   background: var(--surface);
 }
 
-.auth-card .brand-mark {
-  margin-bottom: 16px;
-}
 
 .auth-card h1 {
   font-size: 20px;

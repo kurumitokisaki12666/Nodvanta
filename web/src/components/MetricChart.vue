@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 export type ChartSeries = {
   label: string
   color: string
-  values: number[]
+  values: (number|null)[]
 }
 
 const props = defineProps<{
@@ -28,7 +28,7 @@ const maxVal = computed(() => {
   let max = 0
   for (const s of props.series) {
     for (const v of s.values) {
-      if (v > max) max = v
+      if (v != null && v > max) max = v
     }
   }
   return max > 0 ? max * 1.15 : 100
@@ -46,16 +46,18 @@ function yAt(v: number): number {
   return H - PAD_B - ratio * (H - PAD_T - PAD_B)
 }
 
-function polylinePoints(values: number[]): string {
-  return values.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ')
+function linePath(values: (number|null)[]): string {
+  return values.map((v,i) => {
+    if (v == null) return ''
+    const command = values[i-1] == null ? 'M' : 'L'
+    return command + xAt(i).toFixed(1) + ',' + yAt(v).toFixed(1)
+  }).join(' ')
 }
 
-function areaPoints(values: number[]): string {
-  if (!values.length) return ''
-  const base = (H - PAD_B).toFixed(1)
-  const firstX = xAt(0).toFixed(1)
-  const lastX = xAt(values.length - 1).toFixed(1)
-  return `${firstX},${base} ${polylinePoints(values)} ${lastX},${base}`
+function areaPath(values: (number|null)[]) {
+  if (!values.length || values.includes(null)) return ''
+  const bottom = H - PAD_B
+  return linePath(values) + ' L' + xAt(values.length-1) + ',' + bottom + ' L' + PAD_L + ',' + bottom + ' Z'
 }
 
 function fmtTs(ts: number): string {
@@ -67,7 +69,7 @@ const latestSummary = computed(() =>
   props.series.map(s => {
     const idx = hoverIndex.value ?? s.values.length - 1
     const val = idx >= 0 && idx < s.values.length ? s.values[idx] : 0
-    return { label: s.label, color: s.color, text: props.formatValue(val) }
+    return { label: s.label, color: s.color, text: val == null ? '—' : props.formatValue(val) }
   }),
 )
 
@@ -111,8 +113,8 @@ function onMouseMove(ev: MouseEvent) {
       <text :x="W - PAD_R" :y="H - 5" text-anchor="end" class="chart-axis">{{ fmtTs(timestamps[timestamps.length - 1]) }}</text>
 
       <template v-for="s in series" :key="s.label">
-        <polygon :points="areaPoints(s.values)" :fill="s.color" fill-opacity="0.12" />
-        <polyline :points="polylinePoints(s.values)" fill="none" :stroke="s.color" stroke-width="1.8" />
+        <path :d="areaPath(s.values)" :fill="s.color" fill-opacity="0.12" />
+        <path :d="linePath(s.values)" fill="none" :stroke="s.color" stroke-width="1.8" />
       </template>
 
       <line

@@ -303,7 +303,10 @@ onMounted(() => {
         公开状态页 (/status): {{ settings.public_status_enabled !== 'false' ? '已开启' : '已关闭' }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_os !== 'false' }" @click="toggleSetting('public_show_os', true)">
-        公开系统/架构: {{ settings.public_show_os !== 'false' ? '显示' : '隐藏' }}
+        公开系统/架构/内核: {{ settings.public_show_os !== 'false' ? '显示' : '隐藏' }}
+      </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_mounts === 'true' }" @click="toggleSetting('public_show_mounts', false)">
+        公开挂载路径与用量: {{ settings.public_show_mounts === 'true' ? '显示' : '隐藏' }}
       </button>
       <button class="nav-pill" :class="{ active: settings.public_show_provider !== 'false' }" @click="toggleSetting('public_show_provider', true)">
         公开服务商: {{ settings.public_show_provider !== 'false' ? '显示' : '隐藏' }}

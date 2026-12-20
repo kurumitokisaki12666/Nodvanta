@@ -207,6 +207,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/public/nodes/{id}/sanwang",
             get(status::get_public_node_sanwang),
         )
+        .route(
+            "/api/v1/public/nodes/{id}/metrics",
+            get(status::public_metrics),
+        )
         .route("/api/v1/auth/login", post(login));
     let authenticated = Router::new()
         .route("/api/v1/auth/logout", post(logout))
@@ -2714,6 +2718,33 @@ alert_rules: []
         assert_eq!(n.expires_on.as_deref(), Some("2027-02-01"));
         assert_eq!(n.uptime_seconds, Some(12));
         assert!(!n.sparkline.is_empty());
+        assert_eq!(n.daily.len(), 90);
+        assert!(n.daily[..88].iter().all(Option::is_none));
+        assert!(n.daily.iter().flatten().any(|value| *value > 0.0));
+        assert!(n.mounts.is_empty());
+        assert_eq!(n.kernel.as_deref(), Some("6.8.0"));
+        for (node, expected) in [
+            ("tokyo-pub", StatusCode::OK),
+            ("secret-priv", StatusCode::NOT_FOUND),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/public/nodes/{node}/metrics"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::OK {
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let history: metrics::MetricsSeries = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(history.range, "24h");
+                assert!(!history.points.is_empty());
+            }
+        }
 
         // Public sparkline works for public node, returns 404 for private node
         let sp_pub = app
@@ -2774,6 +2805,7 @@ alert_rules: []
         let n2 = &parsed2.nodes[0];
         assert!(n2.os_name.is_none());
         assert!(n2.arch.is_none());
+        assert!(n2.kernel.is_none());
         assert!(n2.provider.is_none());
         assert!(n2.expires_on.is_none());
         assert!(n2.days_until_expiry.is_none());
