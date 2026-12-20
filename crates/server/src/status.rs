@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use nodvanta_common::{
     valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CM_TARGET,
     DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
@@ -21,6 +21,30 @@ pub struct PublicTraffic {
     pub total_bytes: u64,
     pub quota_bytes: Option<u64>,
     pub reset_day: Option<u8>,
+    #[serde(default)]
+    pub calibration_offset_bytes: u64,
+    #[serde(default)]
+    pub traffic_mode: String,
+    #[serde(default)]
+    pub daily_avg_bytes: Option<u64>,
+    #[serde(default)]
+    pub projected_exceeds_quota: Option<bool>,
+    #[serde(default)]
+    pub projected_exhaust_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeValuation {
+    pub price_amount: f64,
+    pub currency: String,
+    pub billing_cycle: String,
+    pub cycle_days: u32,
+    pub effective_expires_on: Option<String>,
+    pub auto_renewed: bool,
+    pub remaining_days: Option<i64>,
+    pub remaining_value: Option<f64>,
+    pub daily_cost: Option<f64>,
+    pub monthly_cost: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +119,10 @@ pub struct PublicNode {
     pub arch: Option<String>,
     pub sanwang: Option<PublicSanwang>,
     #[serde(default)]
+    pub valuation: Option<NodeValuation>,
+    #[serde(default)]
+    pub in_maintenance: bool,
+    #[serde(default)]
     pub sparkline: Vec<PublicSparkPoint>,
 }
 
@@ -156,6 +184,12 @@ pub struct PublicStatusSummary {
     pub total_monthly_traffic_bytes: u64,
     pub total_rx_bps: u64,
     pub total_tx_bps: u64,
+    #[serde(default)]
+    pub remaining_value_by_currency: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub monthly_cost_by_currency: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub unpriced_nodes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +201,123 @@ pub struct PublicStatusResponse {
     pub nodes: Vec<PublicNode>,
     pub checks: Vec<PublicCheck>,
     pub incidents: Vec<StatusIncident>,
+}
+
+pub fn normalize_billing_cycle(billing_cycle: &str) -> &'static str {
+    match billing_cycle.trim().to_ascii_lowercase().as_str() {
+        "monthly" | "month" | "1m" | "" => "monthly",
+        "quarterly" | "quarter" | "3m" => "quarterly",
+        "semiannual" | "semi-annual" | "6m" => "semiannual",
+        "yearly" | "annual" | "annually" | "1y" | "12m" => "yearly",
+        "biennial" | "2y" | "24m" => "biennial",
+        "triennial" | "3y" | "36m" => "triennial",
+        "onetime" | "one-time" | "lifetime" => "onetime",
+        _ => "monthly",
+    }
+}
+
+pub fn billing_cycle_days(cycle: &str) -> u32 {
+    match normalize_billing_cycle(cycle) {
+        "monthly" => 30,
+        "quarterly" => 90,
+        "semiannual" => 180,
+        "yearly" => 365,
+        "biennial" => 730,
+        "triennial" => 1095,
+        "onetime" => 0,
+        _ => 30,
+    }
+}
+
+fn add_months_clamped(date: NaiveDate, months: u32) -> NaiveDate {
+    let total_months = (date.year() as i64) * 12 + (date.month0() as i64) + (months as i64);
+    let y = (total_months / 12) as i32;
+    let m = (total_months % 12) as u32 + 1;
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    };
+    NaiveDate::from_ymd_opt(y, m, date.day().min(max_day)).unwrap_or(date)
+}
+
+pub fn compute_node_valuation(
+    price_amount: Option<f64>,
+    currency: &str,
+    billing_cycle: &str,
+    expires_on: Option<&str>,
+    today: NaiveDate,
+) -> Option<NodeValuation> {
+    let price = price_amount.filter(|p| p.is_finite() && *p > 0.0)?;
+    let norm_cycle = normalize_billing_cycle(billing_cycle);
+    let cycle_days = billing_cycle_days(norm_cycle);
+    let cur = if currency.trim().is_empty() {
+        "USD".to_owned()
+    } else {
+        currency.trim().to_ascii_uppercase()
+    };
+    let monthly_cost = if norm_cycle == "onetime" {
+        0.0
+    } else {
+        monthly_normalized_cost(price, norm_cycle)
+    };
+    let daily_cost = if cycle_days > 0 {
+        Some((price / f64::from(cycle_days) * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+
+    let mut auto_renewed = false;
+    let mut effective_date = expires_on.and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    if let Some(mut d) = effective_date {
+        let step_months = match norm_cycle {
+            "monthly" => 1,
+            "quarterly" => 3,
+            "semiannual" => 6,
+            "yearly" => 12,
+            "biennial" => 24,
+            "triennial" => 36,
+            _ => 0,
+        };
+        if step_months > 0 && d < today {
+            let mut guard = 0;
+            while d < today && guard < 120 {
+                d = add_months_clamped(d, step_months);
+                guard += 1;
+            }
+            effective_date = Some(d);
+            auto_renewed = true;
+        }
+    }
+
+    let remaining_days = effective_date.map(|d| d.signed_duration_since(today).num_days().max(0));
+    let remaining_value = match (remaining_days, cycle_days) {
+        (Some(rem), cd) if cd > 0 => {
+            let val = (price * (rem as f64) / f64::from(cd)).clamp(0.0, price);
+            Some((val * 100.0).round() / 100.0)
+        }
+        _ => None,
+    };
+
+    Some(NodeValuation {
+        price_amount: price,
+        currency: cur,
+        billing_cycle: norm_cycle.to_owned(),
+        cycle_days,
+        effective_expires_on: effective_date.map(|d| d.format("%Y-%m-%d").to_string()),
+        auto_renewed,
+        remaining_days,
+        remaining_value,
+        daily_cost,
+        monthly_cost: (monthly_cost * 100.0).round() / 100.0,
+    })
 }
 
 pub fn monthly_normalized_cost(price: f64, billing_cycle: &str) -> f64 {
@@ -182,6 +333,7 @@ pub fn monthly_normalized_cost(price: f64, billing_cycle: &str) -> f64 {
         "yearly" | "annual" | "annually" | "1y" | "12m" => price / 12.0,
         "biennial" | "2y" | "24m" => price / 24.0,
         "triennial" | "3y" | "36m" => price / 36.0,
+        "onetime" | "one-time" | "lifetime" => 0.0,
         _ => price,
     }
 }
@@ -510,6 +662,9 @@ pub async fn get_public_status(
     let mut total_monthly_traffic_bytes = 0u64;
     let mut total_rx_bps = 0u64;
     let mut total_tx_bps = 0u64;
+    let mut remaining_value_by_currency: BTreeMap<String, f64> = BTreeMap::new();
+    let mut monthly_cost_by_currency: BTreeMap<String, f64> = BTreeMap::new();
+    let mut unpriced_nodes = 0usize;
 
     for (id, meta, payload_json, last_seen) in public_rows {
         let telemetry: Option<Telemetry> = payload_json
@@ -548,14 +703,27 @@ pub async fn get_public_status(
 
         let monthly_traffic = match (traffic_map.get(&id), meta.traffic_quota_bytes) {
             (Some(mt), quota) => {
-                total_monthly_traffic_bytes =
-                    total_monthly_traffic_bytes.saturating_add(mt.total_bytes);
+                let cal_total = mt.calibrated_total_bytes;
+                let offset_total = mt
+                    .rx_offset_bytes
+                    .saturating_add(mt.tx_offset_bytes)
+                    .saturating_add(mt.total_offset_bytes);
+                total_monthly_traffic_bytes = total_monthly_traffic_bytes.saturating_add(cal_total);
                 Some(PublicTraffic {
-                    rx_bytes: mt.rx_bytes,
-                    tx_bytes: mt.tx_bytes,
-                    total_bytes: mt.total_bytes,
+                    rx_bytes: mt.calibrated_rx_bytes,
+                    tx_bytes: mt.calibrated_tx_bytes,
+                    total_bytes: cal_total,
                     quota_bytes: quota,
                     reset_day: meta.traffic_reset_day,
+                    calibration_offset_bytes: offset_total,
+                    traffic_mode: if meta.traffic_mode.is_empty() {
+                        "both".to_owned()
+                    } else {
+                        meta.traffic_mode.clone()
+                    },
+                    daily_avg_bytes: mt.daily_avg_bytes,
+                    projected_exceeds_quota: mt.projected_exceeds_quota,
+                    projected_exhaust_date: mt.projected_exhaust_date.clone(),
                 })
             }
             (None, Some(quota)) => Some(PublicTraffic {
@@ -564,9 +732,45 @@ pub async fn get_public_status(
                 total_bytes: 0,
                 quota_bytes: Some(quota),
                 reset_day: meta.traffic_reset_day,
+                calibration_offset_bytes: 0,
+                traffic_mode: if meta.traffic_mode.is_empty() {
+                    "both".to_owned()
+                } else {
+                    meta.traffic_mode.clone()
+                },
+                daily_avg_bytes: None,
+                projected_exceeds_quota: None,
+                projected_exhaust_date: None,
             }),
             (None, None) => None,
         };
+
+        let valuation = compute_node_valuation(
+            meta.price_amount,
+            &meta.currency,
+            &meta.billing_cycle,
+            meta.expires_on.as_deref(),
+            today,
+        );
+        if let Some(ref val) = valuation {
+            if let Some(rv) = val.remaining_value {
+                *remaining_value_by_currency
+                    .entry(val.currency.clone())
+                    .or_insert(0.0) += rv;
+            }
+            if val.monthly_cost > 0.0 {
+                *monthly_cost_by_currency
+                    .entry(val.currency.clone())
+                    .or_insert(0.0) += val.monthly_cost;
+            }
+        } else {
+            unpriced_nodes += 1;
+        }
+        let in_maintenance = meta
+            .maintenance_until
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|dt| dt.with_timezone(&Utc) > now);
 
         if status == "online" {
             online_nodes += 1;
@@ -585,11 +789,20 @@ pub async fn get_public_status(
         }
 
         let (expires_on, days_until_expiry) = if show_expiry {
-            let days = meta
-                .expires_on
-                .as_deref()
-                .and_then(|e| alerts::days_until_expiry(e, today));
-            (meta.expires_on.clone(), days)
+            if let Some(ref val) = valuation {
+                (
+                    val.effective_expires_on
+                        .clone()
+                        .or_else(|| meta.expires_on.clone()),
+                    val.remaining_days,
+                )
+            } else {
+                let days = meta
+                    .expires_on
+                    .as_deref()
+                    .and_then(|e| alerts::days_until_expiry(e, today));
+                (meta.expires_on.clone(), days)
+            }
         } else {
             (None, None)
         };
@@ -684,6 +897,8 @@ pub async fn get_public_status(
             os_name,
             arch,
             sanwang,
+            valuation: if show_expiry { valuation } else { None },
+            in_maintenance,
             sparkline,
         });
     }
@@ -781,6 +996,13 @@ pub async fn get_public_status(
         )
         .collect();
 
+    for v in remaining_value_by_currency.values_mut() {
+        *v = (*v * 100.0).round() / 100.0;
+    }
+    for v in monthly_cost_by_currency.values_mut() {
+        *v = (*v * 100.0).round() / 100.0;
+    }
+
     let summary = PublicStatusSummary {
         total_nodes: nodes.len(),
         online_nodes,
@@ -789,6 +1011,9 @@ pub async fn get_public_status(
         total_monthly_traffic_bytes,
         total_rx_bps,
         total_tx_bps,
+        remaining_value_by_currency,
+        monthly_cost_by_currency,
+        unpriced_nodes,
     };
 
     Ok(Json(PublicStatusResponse {
@@ -1092,4 +1317,32 @@ fn registry_allows_only_palette() {
         assert!(registry(&valid.replace("#00ccaa", bad)).is_none())
     }
     assert!(registry(&valid.replace("--accent", "--evil")).is_none())
+}
+
+#[test]
+fn remaining_value_and_auto_renewal_projection_are_exact() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    // Monthly node: ¥30.00 / 30 days, expires in 14 days => remaining value = 30 * 14 / 30 = 14.00, daily = 1.00
+    let v =
+        compute_node_valuation(Some(30.0), "CNY", "monthly", Some("2027-01-04"), today).unwrap();
+    assert!(!v.auto_renewed);
+    assert_eq!(v.remaining_days, Some(14));
+    assert_eq!(v.remaining_value, Some(14.0));
+    assert_eq!(v.daily_cost, Some(1.0));
+    assert_eq!(v.monthly_cost, 30.0);
+
+    // Expired monthly node auto-renews forward until >= today
+    let past =
+        compute_node_valuation(Some(15.0), "USD", "monthly", Some("2026-10-25"), today).unwrap();
+    assert!(past.auto_renewed);
+    assert_eq!(past.effective_expires_on.as_deref(), Some("2026-12-25"));
+    assert_eq!(past.remaining_days, Some(4));
+    assert_eq!(past.remaining_value, Some(2.0));
+
+    // One-time node has 0 monthly cost and does not auto-renew
+    let ot =
+        compute_node_valuation(Some(100.0), "USD", "onetime", Some("2025-01-01"), today).unwrap();
+    assert!(!ot.auto_renewed);
+    assert_eq!(ot.monthly_cost, 0.0);
+    assert_eq!(ot.remaining_value, None);
 }

@@ -230,12 +230,106 @@ pub async fn record_telemetry_sample(
     Ok(())
 }
 
+pub fn compute_accounted_traffic(
+    rx: u64,
+    tx: u64,
+    rx_offset: u64,
+    tx_offset: u64,
+    total_offset: u64,
+    traffic_mode: &str,
+) -> (u64, u64, u64) {
+    let cal_rx = rx.saturating_add(rx_offset);
+    let cal_tx = tx.saturating_add(tx_offset);
+    let base_total = match traffic_mode {
+        "tx" => cal_tx,
+        "rx" => cal_rx,
+        "max" => cal_rx.max(cal_tx),
+        _ => cal_rx.saturating_add(cal_tx),
+    };
+    let cal_total = base_total.saturating_add(total_offset);
+    (cal_rx, cal_tx, cal_total)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertTrafficCalibration {
+    #[serde(default)]
+    pub rx_offset_bytes: u64,
+    #[serde(default)]
+    pub tx_offset_bytes: u64,
+    #[serde(default)]
+    pub total_offset_bytes: u64,
+}
+
+pub async fn upsert_traffic_calibration(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Path(id): Path<String>,
+    Json(input): Json<UpsertTrafficCalibration>,
+) -> Result<StatusCode, StatusCode> {
+    if !valid_node_id(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let meta_row: Option<(String,)> = sqlx::query_as("SELECT metadata FROM nodes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((meta_json,)) = meta_row else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let meta: NodeMetadata = serde_json::from_str(&meta_json).unwrap_or_default();
+    let now = Utc::now();
+    let period_start = billing_period_start(now, meta.traffic_reset_day).to_rfc3339();
+    if input.rx_offset_bytes == 0 && input.tx_offset_bytes == 0 && input.total_offset_bytes == 0 {
+        sqlx::query("DELETE FROM node_traffic_calibration WHERE node_id = ? AND period_start = ?")
+            .bind(&id)
+            .bind(&period_start)
+            .execute(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO node_traffic_calibration(node_id, period_start, rx_offset_bytes, tx_offset_bytes, total_offset_bytes, updated_at)
+             VALUES(?, ?, ?, ?, ?, ?)
+             ON CONFLICT(node_id, period_start) DO UPDATE SET
+                rx_offset_bytes = excluded.rx_offset_bytes,
+                tx_offset_bytes = excluded.tx_offset_bytes,
+                total_offset_bytes = excluded.total_offset_bytes,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&id)
+        .bind(&period_start)
+        .bind(input.rx_offset_bytes.min(i64::MAX as u64) as i64)
+        .bind(input.tx_offset_bytes.min(i64::MAX as u64) as i64)
+        .bind(input.total_offset_bytes.min(i64::MAX as u64) as i64)
+        .bind(now.to_rfc3339())
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.traffic_calibration",
+        &id,
+        &peer.0,
+        &format!(
+            "rx_offset={} tx_offset={} total_offset={}",
+            input.rx_offset_bytes, input.tx_offset_bytes, input.total_offset_bytes
+        ),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn load_monthly_traffic_map(
     db: &SqlitePool,
     nodes_meta: &[(String, NodeMetadata)],
     now: DateTime<Utc>,
 ) -> anyhow::Result<HashMap<String, MonthlyTrafficSummary>> {
     let mut map = HashMap::new();
+    let now_ts = now.timestamp();
+    let seven_days_ago = now_ts - 7 * 86400;
     for (id, meta) in nodes_meta {
         let period_start = billing_period_start(now, meta.traffic_reset_day);
         let period_key = period_start.to_rfc3339();
@@ -246,19 +340,109 @@ pub async fn load_monthly_traffic_map(
         .bind(&period_key)
         .fetch_optional(db)
         .await?;
-        if let Some((rx, tx)) = row {
-            let rx_u = rx.max(0) as u64;
-            let tx_u = tx.max(0) as u64;
-            map.insert(
-                id.clone(),
-                MonthlyTrafficSummary {
-                    period_start,
-                    rx_bytes: rx_u,
-                    tx_bytes: tx_u,
-                    total_bytes: rx_u.saturating_add(tx_u),
-                },
-            );
+        let cal_row: Option<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT rx_offset_bytes, tx_offset_bytes, total_offset_bytes
+             FROM node_traffic_calibration
+             WHERE node_id = ? AND period_start = ?",
+        )
+        .bind(id)
+        .bind(&period_key)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None);
+
+        let (rx_u, tx_u) = row
+            .map(|(r, t)| (r.max(0) as u64, t.max(0) as u64))
+            .unwrap_or((0, 0));
+        let (rx_off, tx_off, tot_off) = cal_row
+            .map(|(r, t, tot)| (r.max(0) as u64, t.max(0) as u64, tot.max(0) as u64))
+            .unwrap_or((0, 0, 0));
+
+        if row.is_none() && cal_row.is_none() {
+            continue;
         }
+
+        let (cal_rx, cal_tx, cal_total) = compute_accounted_traffic(
+            rx_u,
+            tx_u,
+            rx_off,
+            tx_off,
+            tot_off,
+            meta.traffic_mode.as_str(),
+        );
+
+        // 7-day daily average forecast ONLY when >= 3 distinct UTC days of hourly rollups exist
+        let forecast_row: Option<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT COUNT(DISTINCT bucket_ts / 86400),
+                    COALESCE(SUM(net_rx_bps_avg * 3600), 0),
+                    COALESCE(SUM(net_tx_bps_avg * 3600), 0)
+             FROM node_metrics_rollup
+             WHERE node_id = ? AND bucket_sec = 3600 AND bucket_ts >= ?",
+        )
+        .bind(id)
+        .bind(seven_days_ago)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None);
+
+        let (daily_avg_bytes, projected_exceeds_quota, projected_exhaust_date) =
+            if let Some((days_count, rx_7d, tx_7d)) = forecast_row {
+                if days_count >= 3 {
+                    let rx_d = (rx_7d.max(0) as u64) / (days_count as u64);
+                    let tx_d = (tx_7d.max(0) as u64) / (days_count as u64);
+                    let daily_avg = match meta.traffic_mode.as_str() {
+                        "tx" => tx_d,
+                        "rx" => rx_d,
+                        "max" => rx_d.max(tx_d),
+                        _ => rx_d.saturating_add(tx_d),
+                    };
+                    let (exceeds, exhaust_date) = if let Some(quota) = meta.traffic_quota_bytes {
+                        if quota > 0 && daily_avg > 0 {
+                            let remaining = quota.saturating_sub(cal_total);
+                            let days_to_exhaust = remaining / daily_avg;
+                            let next_reset = billing_period_start(
+                                period_start + chrono::Duration::days(32),
+                                meta.traffic_reset_day,
+                            );
+                            let days_to_reset = (next_reset - now).num_days().max(0) as u64;
+                            let will_exceed = cal_total >= quota || days_to_exhaust < days_to_reset;
+                            let ex_date = (now.date_naive()
+                                + chrono::Duration::days(days_to_exhaust.min(3650) as i64))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                            (Some(will_exceed), Some(ex_date))
+                        } else {
+                            (None, None)
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    (Some(daily_avg), exceeds, exhaust_date)
+                } else {
+                    (None, None, None)
+                }
+            } else {
+                (None, None, None)
+            };
+
+        map.insert(
+            id.clone(),
+            MonthlyTrafficSummary {
+                period_start,
+                rx_bytes: rx_u,
+                tx_bytes: tx_u,
+                total_bytes: rx_u.saturating_add(tx_u),
+                rx_offset_bytes: rx_off,
+                tx_offset_bytes: tx_off,
+                total_offset_bytes: tot_off,
+                calibrated_rx_bytes: cal_rx,
+                calibrated_tx_bytes: cal_tx,
+                calibrated_total_bytes: cal_total,
+                daily_avg_bytes,
+                projected_exceeds_quota,
+                projected_exhaust_date,
+            },
+        );
     }
     Ok(map)
 }
@@ -654,5 +838,24 @@ mod tests {
         assert_eq!(accumulate_counter_delta(0, 5000), 0);
         assert_eq!(accumulate_counter_delta(5000, 8000), 3000);
         assert_eq!(accumulate_counter_delta(8000, 1200), 1200);
+    }
+
+    #[test]
+    fn traffic_calibration_and_modes_compute_correctly() {
+        // Both directions + split offset + total offset
+        let (rx, tx, total) = compute_accounted_traffic(100, 200, 50, 100, 25, "both");
+        assert_eq!((rx, tx, total), (150, 300, 475));
+
+        // TX only
+        let (_, _, tx_only) = compute_accounted_traffic(100, 200, 50, 100, 0, "tx");
+        assert_eq!(tx_only, 300);
+
+        // RX only
+        let (_, _, rx_only) = compute_accounted_traffic(100, 200, 50, 100, 0, "rx");
+        assert_eq!(rx_only, 150);
+
+        // Max direction
+        let (_, _, max_dir) = compute_accounted_traffic(100, 200, 50, 100, 10, "max");
+        assert_eq!(max_dir, 310);
     }
 }

@@ -7,6 +7,7 @@ import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
 import OtpPanel from "./components/OtpPanel.vue"
 import ToolsPanel from './components/ToolsPanel.vue'
+import LedgerPanel from './components/LedgerPanel.vue'
 import {
   currentLang,
   formatAgo,
@@ -16,13 +17,15 @@ import {
   toggleCurrentLang,
   translate,
   translateAuditAction,
+  translateAuditActor,
   translateAuditDetail,
   translateStatus,
   translateThemeName,
   type MessageKey,
 } from './i18n'
+import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
 
-type Tab = 'nodes' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
+type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
 type SortKey = 'name' | 'status' | 'cpu' | 'expiry' | 'cost'
 type DiskMount = {
@@ -37,6 +40,15 @@ type MonthlyTraffic = {
   rx_bytes: number
   tx_bytes: number
   total_bytes: number
+  rx_offset_bytes?: number
+  tx_offset_bytes?: number
+  total_offset_bytes?: number
+  calibrated_rx_bytes?: number
+  calibrated_tx_bytes?: number
+  calibrated_total_bytes?: number
+  daily_avg_bytes?: number | null
+  projected_exceeds_quota?: boolean | null
+  projected_exhaust_date?: string | null
 }
 type Meta = {
   name: string
@@ -50,6 +62,9 @@ type Meta = {
   expires_on: string | null
   traffic_quota_bytes: number | null
   traffic_reset_day: number | null
+  traffic_mode?: string
+  sort_order?: number
+  maintenance_until?: string | null
   notes: string
   public: boolean
 }
@@ -167,6 +182,9 @@ const emptyMeta = (): Meta => ({
   expires_on: null,
   traffic_quota_bytes: null,
   traffic_reset_day: null,
+  traffic_mode: 'both',
+  sort_order: 0,
+  maintenance_until: null,
   notes: '',
   public: false,
 })
@@ -228,6 +246,19 @@ const tagsText = ref('')
 const editingId = ref<string | null>(null)
 const now = ref(Date.now())
 
+// v1.0.0 modal unit selectors, traffic calibration, batch selection & install generator
+const quotaValue = ref<number | null>(null)
+const quotaUnit = ref<'GB' | 'TB'>('GB')
+const calMode = ref<'total' | 'split'>('total')
+const calUnit = ref<'MB' | 'GB'>('GB')
+const calTotalVal = ref<number | null>(null)
+const calRxVal = ref<number | null>(null)
+const calTxVal = ref<number | null>(null)
+const calDirty = ref(false)
+const maintenanceLocal = ref('')
+const selectedBatchIds = ref<string[]>([])
+const installOpts = ref({ disableRemote: false, ghProxy: '', iface: '' })
+
 // Security tab state
 const pwForm = ref({ current_password: '', new_password: '', confirm_password: '', revoke_other_sessions: true })
 const pwBusy = ref(false)
@@ -279,11 +310,31 @@ const netChartSeries = computed(() => [
 
 const rate = (bps: number) => `${bytes(bps)}/s`
 const pct = (v: number) => `${v.toFixed(1)}%`
+const effectiveUsedBytes = (node: Node) =>
+  node.monthly_traffic?.calibrated_total_bytes ?? node.monthly_traffic?.total_bytes ?? 0
+const calibrationOffsetBytes = (node: Node) => {
+  const mt = node.monthly_traffic
+  if (!mt) return 0
+  return (mt.total_offset_bytes ?? 0) + (mt.rx_offset_bytes ?? 0) + (mt.tx_offset_bytes ?? 0)
+}
 const trafficPercent = (node: Node) => {
   const quota = node.metadata.traffic_quota_bytes
-  const used = node.monthly_traffic?.total_bytes ?? 0
+  const used = effectiveUsedBytes(node)
   if (!quota || quota <= 0) return null
   return Math.min(100, (used / quota) * 100)
+}
+const nodeValuation = (node: Node) =>
+  computeValuation(
+    node.metadata.price_amount,
+    node.metadata.currency,
+    node.metadata.billing_cycle,
+    node.metadata.expires_on,
+  )
+const isNodeInMaintenance = (node: Node) => {
+  const until = node.metadata.maintenance_until
+  if (!until) return false
+  const ms = Date.parse(until)
+  return !Number.isNaN(ms) && ms > now.value
 }
 
 async function openNodeDetail(node: Node) {
@@ -382,18 +433,41 @@ function daysUntilExpiry(expiresOn: string | null): number | null {
 }
 
 const monthlyCostSummary = computed(() => {
-  const totals = new Map<string, number>()
+  const totals: Record<string, number> = {}
   for (const n of nodes.value) {
-    const mc = monthlyCost(n.metadata)
-    if (mc > 0) {
-      const cur = (n.metadata.currency || 'USD').toUpperCase()
-      totals.set(cur, (totals.get(cur) ?? 0) + mc)
+    const val = nodeValuation(n)
+    if (val && val.monthlyCost > 0) {
+      totals[val.currency] = (totals[val.currency] ?? 0) + val.monthlyCost
     }
   }
-  if (!totals.size) return '—'
-  return Array.from(totals.entries())
-    .map(([cur, sum]) => `${cur} ${sum.toFixed(2)}`)
-    .join(' · ')
+  return formatCurrencyMap(totals)
+})
+
+const remainingValueSummary = computed(() => {
+  const totals: Record<string, number> = {}
+  for (const n of nodes.value) {
+    const val = nodeValuation(n)
+    if (val && val.remainingValue != null && val.remainingValue > 0) {
+      totals[val.currency] = (totals[val.currency] ?? 0) + val.remainingValue
+    }
+  }
+  return formatCurrencyMap(totals)
+})
+
+const unpricedNodeCount = computed(() =>
+  nodes.value.filter(n => !n.metadata.price_amount || n.metadata.price_amount <= 0).length,
+)
+
+const upcomingRenewals = computed(() => {
+  const items: string[] = []
+  for (const n of nodes.value) {
+    const val = nodeValuation(n)
+    const days = val ? val.remainingDays : daysUntilExpiry(n.metadata.expires_on)
+    if (days !== null && days >= 0 && days <= 7) {
+      items.push(`${n.metadata.name || n.id} (${formatExpiry(lang.value, days)})`)
+    }
+  }
+  return items
 })
 
 const allGroups = computed(() =>
@@ -582,10 +656,39 @@ function switchTab(next: Tab) {
   }
 }
 
+function openCreateNode() {
+  editingId.value = null
+  nodeId.value = ''
+  metadata.value = emptyMeta()
+  tagsText.value = ''
+  quotaValue.value = null
+  quotaUnit.value = 'GB'
+  calMode.value = 'total'
+  calUnit.value = 'GB'
+  calTotalVal.value = null
+  calRxVal.value = null
+  calTxVal.value = null
+  calDirty.value = false
+  maintenanceLocal.value = ''
+  creating.value = true
+}
+
+function toBytesUnit(val: number | null, unit: 'MB' | 'GB' | 'TB'): number {
+  if (val == null || !Number.isFinite(val) || val <= 0) return 0
+  const mult = unit === 'TB' ? 1024 ** 4 : unit === 'GB' ? 1024 ** 3 : 1024 ** 2
+  return Math.round(val * mult)
+}
+
 async function createNode() {
   error.value = ''
+  const quotaBytes = quotaValue.value && quotaValue.value > 0 ? toBytesUnit(quotaValue.value, quotaUnit.value) : null
+  const maintIso = maintenanceLocal.value ? new Date(maintenanceLocal.value).toISOString() : null
   const payload = {
     ...metadata.value,
+    billing_cycle: normalizeCycle(metadata.value.billing_cycle),
+    traffic_quota_bytes: quotaBytes,
+    traffic_mode: metadata.value.traffic_mode || 'both',
+    maintenance_until: maintIso,
     tags: tagsText.value
       .split(',')
       .map(tag => tag.trim())
@@ -593,6 +696,7 @@ async function createNode() {
     expires_on: metadata.value.expires_on || null,
   }
   try {
+    const targetId = editingId.value || nodeId.value
     if (editingId.value) {
       await request(`/api/v1/nodes/${encodeURIComponent(editingId.value)}`, {
         method: 'PUT',
@@ -607,11 +711,30 @@ async function createNode() {
       enrollmentId.value = nodeId.value
       createdToken.value = result.token
     }
+    const hasCalInput =
+      calDirty.value ||
+      (calMode.value === 'total' && (calTotalVal.value ?? 0) > 0) ||
+      (calMode.value === 'split' && ((calRxVal.value ?? 0) > 0 || (calTxVal.value ?? 0) > 0))
+    if (hasCalInput && targetId) {
+      const calPayload =
+        calMode.value === 'total'
+          ? { rx_offset_bytes: 0, tx_offset_bytes: 0, total_offset_bytes: toBytesUnit(calTotalVal.value, calUnit.value) }
+          : {
+              rx_offset_bytes: toBytesUnit(calRxVal.value, calUnit.value),
+              tx_offset_bytes: toBytesUnit(calTxVal.value, calUnit.value),
+              total_offset_bytes: 0,
+            }
+      await request(`/api/v1/nodes/${encodeURIComponent(targetId)}/traffic-calibration`, {
+        method: 'PUT',
+        body: JSON.stringify(calPayload),
+      })
+    }
     creating.value = false
     nodeId.value = ''
     editingId.value = null
     metadata.value = emptyMeta()
     tagsText.value = ''
+    calDirty.value = false
     await refresh()
   } catch (e) {
     error.value = formatError(lang.value, e)
@@ -621,9 +744,95 @@ async function createNode() {
 function editNode(node: Node) {
   editingId.value = node.id
   nodeId.value = node.id
-  metadata.value = { ...node.metadata, expires_on: node.metadata.expires_on || null }
+  metadata.value = {
+    ...emptyMeta(),
+    ...node.metadata,
+    billing_cycle: normalizeCycle(node.metadata.billing_cycle),
+    traffic_mode: node.metadata.traffic_mode || 'both',
+    expires_on: node.metadata.expires_on || null,
+  }
   tagsText.value = node.metadata.tags.join(', ')
+  const qb = node.metadata.traffic_quota_bytes
+  if (qb && qb > 0) {
+    if (qb >= 1024 ** 4 && qb % 1024 ** 4 === 0) {
+      quotaUnit.value = 'TB'
+      quotaValue.value = Number((qb / 1024 ** 4).toFixed(2))
+    } else {
+      quotaUnit.value = 'GB'
+      quotaValue.value = Number((qb / 1024 ** 3).toFixed(2))
+    }
+  } else {
+    quotaUnit.value = 'GB'
+    quotaValue.value = null
+  }
+  const mt = node.monthly_traffic
+  const rxOff = mt?.rx_offset_bytes ?? 0
+  const txOff = mt?.tx_offset_bytes ?? 0
+  const totOff = mt?.total_offset_bytes ?? 0
+  calUnit.value = 'GB'
+  if (rxOff > 0 || txOff > 0) {
+    calMode.value = 'split'
+    calRxVal.value = Number((rxOff / 1024 ** 3).toFixed(2))
+    calTxVal.value = Number((txOff / 1024 ** 3).toFixed(2))
+    calTotalVal.value = null
+  } else {
+    calMode.value = 'total'
+    calTotalVal.value = totOff > 0 ? Number((totOff / 1024 ** 3).toFixed(2)) : null
+    calRxVal.value = null
+    calTxVal.value = null
+  }
+  calDirty.value = false
+  if (node.metadata.maintenance_until) {
+    const d = new Date(node.metadata.maintenance_until)
+    maintenanceLocal.value = Number.isNaN(d.getTime())
+      ? ''
+      : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+  } else {
+    maintenanceLocal.value = ''
+  }
   creating.value = true
+}
+
+async function clearCalibration() {
+  calTotalVal.value = 0
+  calRxVal.value = 0
+  calTxVal.value = 0
+  calDirty.value = true
+  if (!editingId.value) return
+  try {
+    await request(`/api/v1/nodes/${encodeURIComponent(editingId.value)}/traffic-calibration`, {
+      method: 'PUT',
+      body: JSON.stringify({ rx_offset_bytes: 0, tx_offset_bytes: 0, total_offset_bytes: 0 }),
+    })
+    statusMsg.value = t('calibrationSavedMsg')
+    calDirty.value = false
+    await refresh()
+  } catch (e) {
+    error.value = formatError(lang.value, e)
+  }
+}
+
+function toggleBatchSelect(id: string) {
+  const idx = selectedBatchIds.value.indexOf(id)
+  if (idx >= 0) selectedBatchIds.value.splice(idx, 1)
+  else selectedBatchIds.value.push(id)
+}
+
+async function batchDeleteSelected() {
+  if (!selectedBatchIds.value.length) return
+  if (!window.confirm(t('confirmBatchDelete', { n: selectedBatchIds.value.length }))) return
+  try {
+    const r = await request('/api/v1/nodes/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids: selectedBatchIds.value }),
+    })
+    const res = (await r.json()) as { deleted: number }
+    statusMsg.value = t('batchDeletedMsg', { n: res.deleted })
+    selectedBatchIds.value = []
+    await refresh()
+  } catch (e) {
+    error.value = formatError(lang.value, e)
+  }
 }
 
 async function removeNode(node: Node) {
@@ -658,10 +867,17 @@ async function copyText(text: string) {
   }
 }
 
-const installScriptCommand = computed(
-  () =>
-    `curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-agent.sh | sudo env NODVANTA_SERVER='${window.location.origin}' NODVANTA_NODE_ID='${enrollmentId.value || 'your-node-id'}' NODVANTA_NODE_TOKEN='${createdToken.value}' sh`,
-)
+const installScriptCommand = computed(() => {
+  const rawUrl = 'https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-agent.sh'
+  const proxy = installOpts.value.ghProxy.trim().replace(/\/+$/, '')
+  const scriptUrl = proxy ? `${proxy}/${rawUrl}` : rawUrl
+  const extras: string[] = []
+  if (installOpts.value.disableRemote) extras.push("NODVANTA_DISABLE_TASKS='true'")
+  if (installOpts.value.iface.trim()) extras.push(`NODVANTA_NET_IFACE='${installOpts.value.iface.trim()}'`)
+  if (proxy) extras.push(`NODVANTA_GITHUB_PROXY='${proxy}'`)
+  const extraPart = extras.length ? ` ${extras.join(' ')}` : ''
+  return `curl -fsSL ${scriptUrl} | sudo env NODVANTA_SERVER='${window.location.origin}' NODVANTA_NODE_ID='${enrollmentId.value || 'your-node-id'}' NODVANTA_NODE_TOKEN='${createdToken.value}'${extraPart} sh`
+})
 
 const binaryRunCommand = computed(
   () =>
@@ -817,6 +1033,7 @@ onMounted(() => {
     <aside class="rail">
       <div class="rail-icons">
         <button type="button" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">▦</button>
+        <button type="button" :class="{ active: tab === 'ledger' }" :title="t('ledger')" @click="switchTab('ledger')">¥</button>
         <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>
         <button type="button" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">⚠</button>
         <button type="button" :class="{ active: tab === 'tools' }" :title="t('tools')" @click="switchTab('tools')">⚙</button>
@@ -830,6 +1047,7 @@ onMounted(() => {
         <div class="wordmark">{{ t('brandName') }} <span>{{ t('brandInfra') }}</span></div>
         <div class="top-nav">
           <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">{{ t('nodes') }}</button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'ledger' }" @click="switchTab('ledger')">{{ t('ledger') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'checks' }" @click="switchTab('checks')">{{ t('checks') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'alerts' }" @click="switchTab('alerts')">
             {{ t('alerts') }}<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
@@ -843,6 +1061,10 @@ onMounted(() => {
           <button type="button" class="text-button" @click="logout">{{ t('signOut') }}</button>
         </div>
       </header>
+
+      <div v-if="upcomingRenewals.length" class="renewal-banner">
+        {{ t('renewalBannerText', { items: upcomingRenewals.join(' · ') }) }}
+      </div>
 
       <p v-if="error" class="notice">{{ error }}</p>
       <p v-if="statusMsg" class="notice ok">{{ statusMsg }}</p>
@@ -906,7 +1128,10 @@ onMounted(() => {
             </article>
             <article class="stat-card">
               <span>{{ t('cardTrafficSwap') }}</span>
-              <strong>{{ selectedNode.monthly_traffic ? bytes(selectedNode.monthly_traffic.total_bytes) : '0 B' }}</strong>
+              <strong>
+                {{ bytes(effectiveUsedBytes(selectedNode)) }}
+                <small v-if="calibrationOffsetBytes(selectedNode) > 0" class="muted"> · {{ t('calibrationBadge') }}</small>
+              </strong>
               <small>
                 <template v-if="selectedNode.metadata.traffic_quota_bytes">
                   {{ t('quotaLabel', { total: bytes(selectedNode.metadata.traffic_quota_bytes), pct: trafficPercent(selectedNode)?.toFixed(1) ?? '0' }) }}
@@ -915,6 +1140,42 @@ onMounted(() => {
                 · {{ t('swapLabel', { val: selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }) }}
               </small>
             </article>
+          </div>
+
+          <div v-if="nodeValuation(selectedNode)" class="summary-strip">
+            <span class="summary-item">
+              {{ t('cycleTotalLabel', { val: fmtMoney(nodeValuation(selectedNode)!.price, nodeValuation(selectedNode)!.currency) }) }}
+            </span>
+            <template v-if="nodeValuation(selectedNode)!.dailyCost != null">
+              <span class="summary-sep">·</span>
+              <span class="summary-item">
+                {{ t('dailyCostLabel', { val: fmtMoney(nodeValuation(selectedNode)!.dailyCost!, nodeValuation(selectedNode)!.currency) }) }}
+              </span>
+            </template>
+            <template v-if="nodeValuation(selectedNode)!.remainingValue != null">
+              <span class="summary-sep">·</span>
+              <span class="summary-item">
+                {{ t('remainingValueShort', { val: fmtMoney(nodeValuation(selectedNode)!.remainingValue!, nodeValuation(selectedNode)!.currency) }) }}
+              </span>
+            </template>
+            <template v-if="selectedNode.telemetry?.cpu_cores?.length && nodeValuation(selectedNode)!.monthlyCost > 0">
+              <span class="summary-sep">·</span>
+              <span class="summary-item">
+                {{ t('unitCostCpu', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / selectedNode.telemetry.cpu_cores.length, nodeValuation(selectedNode)!.currency) }) }}
+              </span>
+            </template>
+            <template v-if="selectedNode.telemetry?.memory_total_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
+              <span class="summary-sep">·</span>
+              <span class="summary-item">
+                {{ t('unitCostRam', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.telemetry.memory_total_bytes / 1024 ** 3), nodeValuation(selectedNode)!.currency) }) }}
+              </span>
+            </template>
+            <template v-if="selectedNode.metadata.traffic_quota_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
+              <span class="summary-sep">·</span>
+              <span class="summary-item">
+                {{ t('unitCostQuota', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.metadata.traffic_quota_bytes / 1024 ** 4), nodeValuation(selectedNode)!.currency) }) }}
+              </span>
+            </template>
           </div>
 
           <p v-if="selectedNode.telemetry?.sanwang?.available === false" class="notice">
@@ -1050,6 +1311,12 @@ onMounted(() => {
             <span class="summary-item">{{ t('activeAlerts') }} <strong :class="alertSummary.firing_count ? 'red' : ''">{{ alertSummary.active_count }}</strong></span>
             <span class="summary-sep">·</span>
             <span class="summary-item">{{ t('monthlyCost') }} <strong>{{ monthlyCostSummary }}</strong></span>
+            <span class="summary-sep">·</span>
+            <span class="summary-item">{{ t('remainingTotalLabel') }} <strong>{{ remainingValueSummary }}</strong></span>
+            <template v-if="unpricedNodeCount > 0">
+              <span class="summary-sep">·</span>
+              <span class="summary-item"><small>{{ t('unpricedNodesTag', { n: unpricedNodeCount }) }}</small></span>
+            </template>
           </div>
 
           <section class="panel">
@@ -1059,10 +1326,18 @@ onMounted(() => {
                 <h2>{{ t('nodes') }} <span>{{ filteredNodes.length }} / {{ nodes.length }}</span></h2>
               </div>
               <div class="panel-actions">
+                <button
+                  v-if="selectedBatchIds.length"
+                  type="button"
+                  class="mini danger"
+                  @click="batchDeleteSelected"
+                >
+                  {{ t('batchDeleteBtn', { n: selectedBatchIds.length }) }}
+                </button>
                 <button type="button" class="nav-pill" @click="regionView = !regionView">
                   {{ regionView ? t('tableView') : t('regionView') }}
                 </button>
-                <button class="add" @click="creating = true">＋ {{ t('addNode') }}</button>
+                <button class="add" @click="openCreateNode">＋ {{ t('addNode') }}</button>
               </div>
             </div>
 
@@ -1114,6 +1389,7 @@ onMounted(() => {
               <table>
                 <thead>
                   <tr>
+                    <th></th>
                     <th>{{ t('colNode') }}</th>
                     <th>{{ t('colStatus') }}</th>
                     <th>{{ t('colCpu') }}</th>
@@ -1128,9 +1404,17 @@ onMounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="node in filteredNodes" :key="node.id">
+                    <td>
+                      <input
+                        type="checkbox"
+                        :checked="selectedBatchIds.includes(node.id)"
+                        @change="toggleBatchSelect(node.id)"
+                      />
+                    </td>
                     <td class="clickable-cell" @click="openNodeDetail(node)">
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
+                        <small v-if="isNodeInMaintenance(node)" class="warn"> · {{ t('inMaintenance') }}</small>
                         <small>
                           {{ node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
@@ -1178,7 +1462,10 @@ onMounted(() => {
                       <template v-else>—</template>
                     </td>
                     <td>
-                      <div>{{ node.monthly_traffic ? bytes(node.monthly_traffic.total_bytes) : '0 B' }}</div>
+                      <div>
+                        {{ bytes(effectiveUsedBytes(node)) }}
+                        <small v-if="calibrationOffsetBytes(node) > 0"> · {{ t('calibrationBadge') }}</small>
+                      </div>
                       <template v-if="node.metadata.traffic_quota_bytes">
                         <div class="quota-bar">
                           <div
@@ -1191,15 +1478,33 @@ onMounted(() => {
                       </template>
                     </td>
                     <td>
-                      <div v-if="daysUntilExpiry(node.metadata.expires_on) !== null">
+                      <template v-if="nodeValuation(node)">
+                        <div v-if="nodeValuation(node)!.remainingValue != null">
+                          <span :class="(nodeValuation(node)!.remainingDays ?? 99) < 7 ? 'red' : ''">
+                            {{
+                              t('remainingValuePair', {
+                                val: fmtMoney(nodeValuation(node)!.remainingValue!, nodeValuation(node)!.currency),
+                                days: formatExpiry(lang, nodeValuation(node)!.remainingDays),
+                              })
+                            }}
+                          </span>
+                        </div>
+                        <div v-else-if="nodeValuation(node)!.remainingDays !== null">
+                          <span :class="(nodeValuation(node)!.remainingDays ?? 99) < 7 ? 'red' : ''">
+                            {{ formatExpiry(lang, nodeValuation(node)!.remainingDays) }}
+                          </span>
+                        </div>
+                        <small>
+                          {{ fmtMoney(nodeValuation(node)!.monthlyCost, nodeValuation(node)!.currency) }}{{ t('perMonth') }}
+                          <template v-if="nodeValuation(node)!.autoRenewed"> · {{ t('autoRenewedTag') }}</template>
+                        </small>
+                      </template>
+                      <template v-else-if="daysUntilExpiry(node.metadata.expires_on) !== null">
                         <span :class="(daysUntilExpiry(node.metadata.expires_on) ?? 99) < 7 ? 'red' : ''">
                           {{ formatExpiry(lang, daysUntilExpiry(node.metadata.expires_on)) }}
                         </span>
-                      </div>
-                      <small v-if="monthlyCost(node.metadata) > 0">
-                        {{ node.metadata.currency || 'USD' }} {{ monthlyCost(node.metadata).toFixed(2) }}{{ t('perMonth') }}
-                      </small>
-                      <template v-if="daysUntilExpiry(node.metadata.expires_on) === null && monthlyCost(node.metadata) <= 0">—</template>
+                      </template>
+                      <template v-else>—</template>
                     </td>
                     <td>
                       <button class="mini" @click="openNodeDetail(node)">{{ t('details') }}</button>
@@ -1213,6 +1518,11 @@ onMounted(() => {
             </div>
           </section>
         </template>
+      </template>
+
+      <!-- LEDGER TAB -->
+      <template v-else-if="tab === 'ledger'">
+        <LedgerPanel :nodes="nodes" />
       </template>
 
       <!-- CHECKS TAB -->
@@ -1315,7 +1625,7 @@ onMounted(() => {
               <tbody>
                 <tr v-for="a in auditLogs" :key="a.id">
                   <td>{{ formatTime(a.created_at) }}</td>
-                  <td>{{ a.actor === 'admin' ? t('auditAdminActor') : a.actor }}</td>
+                  <td>{{ translateAuditActor(lang, a.actor) }}</td>
                   <td :title="a.action">{{ translateAuditAction(lang, a.action) }}</td>
                   <td>{{ a.target || '—' }}</td>
                   <td>{{ a.ip_address || '—' }}</td>
@@ -1383,23 +1693,94 @@ onMounted(() => {
         <button type="button" class="close" :aria-label="t('close')" @click="creating = false">×</button>
         <div class="eyebrow">{{ t('enrollmentEyebrow') }}</div>
         <h2>{{ editingId ? t('editNodeTitle') : t('addNodeTitle') }}</h2>
-        <label>{{ t('fieldNodeId') }}<input v-model="nodeId" :readonly="!!editingId" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" required :placeholder="t('fieldNodeIdPh')" /></label>
-        <label>{{ t('fieldDisplayName') }}<input v-model="metadata.name" maxlength="120" required :placeholder="t('fieldDisplayNamePh')" /></label>
-        <div class="form-grid">
-          <label>{{ t('fieldGroup') }}<input v-model="metadata.group_name" maxlength="120" /></label>
-          <label>{{ t('fieldTags') }}<input v-model="tagsText" maxlength="512" /></label>
-          <label>{{ t('fieldRegion') }}<input v-model="metadata.region" maxlength="120" /></label>
-          <label>{{ t('fieldProvider') }}<input v-model="metadata.provider" maxlength="120" /></label>
-          <label>{{ t('fieldPrice') }}<input v-model.number="metadata.price_amount" type="number" min="0" step="0.01" /></label>
-          <label>{{ t('fieldCurrency') }}<input v-model="metadata.currency" maxlength="8" /></label>
-          <label>{{ t('fieldBillingCycle') }}<input v-model="metadata.billing_cycle" maxlength="32" /></label>
-          <label>{{ t('fieldExpiryDate') }}<input v-model="metadata.expires_on" type="date" /></label>
-          <label>{{ t('fieldTrafficQuota') }}<input v-model.number="metadata.traffic_quota_bytes" type="number" min="0" /></label>
-          <label>{{ t('fieldTrafficResetDay') }}<input v-model.number="metadata.traffic_reset_day" type="number" min="1" max="31" /></label>
+        <div class="modal-scroll">
+          <label>{{ t('fieldNodeId') }}<input v-model="nodeId" :readonly="!!editingId" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" required :placeholder="t('fieldNodeIdPh')" /></label>
+          <label>{{ t('fieldDisplayName') }}<input v-model="metadata.name" maxlength="120" required :placeholder="t('fieldDisplayNamePh')" /></label>
+          <div class="form-grid">
+            <label>{{ t('fieldGroup') }}<input v-model="metadata.group_name" maxlength="120" /></label>
+            <label>{{ t('fieldTags') }}<input v-model="tagsText" maxlength="512" /></label>
+            <label>{{ t('fieldRegion') }}<input v-model="metadata.region" maxlength="120" /></label>
+            <label>{{ t('fieldProvider') }}<input v-model="metadata.provider" maxlength="120" /></label>
+            <label>{{ t('fieldPrice') }}<input v-model.number="metadata.price_amount" type="number" min="0" step="0.01" /></label>
+            <label>{{ t('fieldCurrency') }}<input v-model="metadata.currency" maxlength="8" /></label>
+            <label>
+              {{ t('fieldBillingCycle') }}
+              <select v-model="metadata.billing_cycle">
+                <option value="monthly">{{ t('cycleMonthly') }}</option>
+                <option value="quarterly">{{ t('cycleQuarterly') }}</option>
+                <option value="semiannual">{{ t('cycleSemiannual') }}</option>
+                <option value="yearly">{{ t('cycleYearly') }}</option>
+                <option value="biennial">{{ t('cycleBiennial') }}</option>
+                <option value="triennial">{{ t('cycleTriennial') }}</option>
+                <option value="onetime">{{ t('cycleOnetime') }}</option>
+              </select>
+            </label>
+            <label>{{ t('fieldExpiryDate') }}<input v-model="metadata.expires_on" type="date" /></label>
+            <label>
+              {{ t('fieldQuotaAmount') }}
+              <div class="unit-row">
+                <input v-model.number="quotaValue" type="number" min="0" step="0.1" />
+                <select v-model="quotaUnit">
+                  <option value="GB">GB</option>
+                  <option value="TB">TB</option>
+                </select>
+              </div>
+            </label>
+            <label>{{ t('fieldTrafficResetDay') }}<input v-model.number="metadata.traffic_reset_day" type="number" min="1" max="31" /></label>
+            <label>
+              {{ t('trafficModeLabel') }}
+              <select v-model="metadata.traffic_mode">
+                <option value="both">{{ t('trafficModeBoth') }}</option>
+                <option value="tx">{{ t('trafficModeTx') }}</option>
+                <option value="rx">{{ t('trafficModeRx') }}</option>
+                <option value="max">{{ t('trafficModeMax') }}</option>
+              </select>
+            </label>
+            <label>{{ t('fieldMaintenanceUntil') }}<input v-model="maintenanceLocal" type="datetime-local" /></label>
+          </div>
+
+          <div class="cal-box">
+            <div class="cal-head">
+              <strong>{{ t('calibrationHeading') }}</strong>
+              <button v-if="editingId" type="button" class="mini" @click="clearCalibration">{{ t('calibrationClearBtn') }}</button>
+            </div>
+            <p class="hint">{{ t('calibrationHint') }}</p>
+            <div class="form-grid">
+              <label>
+                <select v-model="calMode" @change="calDirty = true">
+                  <option value="total">{{ t('calibrationModeTotal') }}</option>
+                  <option value="split">{{ t('calibrationModeSplit') }}</option>
+                </select>
+              </label>
+              <label>
+                <select v-model="calUnit" @change="calDirty = true">
+                  <option value="GB">GB</option>
+                  <option value="MB">MB</option>
+                </select>
+              </label>
+              <label v-if="calMode === 'total'">
+                {{ t('calibrationTotalInput') }}
+                <input v-model.number="calTotalVal" type="number" min="0" step="0.1" @input="calDirty = true" />
+              </label>
+              <template v-else>
+                <label>
+                  {{ t('calibrationRxInput') }}
+                  <input v-model.number="calRxVal" type="number" min="0" step="0.1" @input="calDirty = true" />
+                </label>
+                <label>
+                  {{ t('calibrationTxInput') }}
+                  <input v-model.number="calTxVal" type="number" min="0" step="0.1" @input="calDirty = true" />
+                </label>
+              </template>
+            </div>
+          </div>
+
+          <label>{{ t('fieldNotes') }}<textarea v-model="metadata.notes" maxlength="2000"></textarea></label>
+          <label class="check"><input v-model="metadata.public" type="checkbox" /> {{ t('fieldPublicToggle') }}</label>
         </div>
-        <label>{{ t('fieldNotes') }}<textarea v-model="metadata.notes" maxlength="2000"></textarea></label>
-        <label class="check"><input v-model="metadata.public" type="checkbox" /> {{ t('fieldPublicToggle') }}</label>
-        <button class="primary">{{ editingId ? t('saveChanges') : t('createShowToken') }}</button>
+        <div class="modal-actions">
+          <button class="primary">{{ editingId ? t('saveChanges') : t('createShowToken') }}</button>
+        </div>
       </form>
     </div>
 
@@ -1409,15 +1790,25 @@ onMounted(() => {
         <button class="close" :aria-label="t('close')" @click="createdToken = ''">×</button>
         <div class="eyebrow">{{ t('tokenEyebrow') }}</div>
         <h2>{{ t('tokenModalTitle') }}</h2>
-        <p>{{ t('tokenModalDesc') }}</p>
-        <pre>{{ createdToken }}</pre>
-        <button class="primary" @click="copyText(createdToken)">{{ t('copyToken') }}</button>
-        <p>{{ t('tokenInstallScriptDesc') }}</p>
-        <pre>{{ installScriptCommand }}</pre>
-        <button class="primary" @click="copyText(installScriptCommand)">{{ t('copyInstallCmd') }}</button>
-        <p>{{ t('tokenBinaryCmdDesc') }}</p>
-        <pre>{{ binaryRunCommand }}</pre>
-        <button class="primary" @click="copyText(binaryRunCommand)">{{ t('copyBinaryCmd') }}</button>
+        <div class="modal-scroll">
+          <p>{{ t('tokenModalDesc') }}</p>
+          <pre>{{ createdToken }}</pre>
+          <button class="primary" @click="copyText(createdToken)">{{ t('copyToken') }}</button>
+          <div class="cal-box">
+            <strong>{{ t('installGenTitle') }}</strong>
+            <label class="check"><input v-model="installOpts.disableRemote" type="checkbox" /> {{ t('installOptDisableRemote') }}</label>
+            <div class="form-grid">
+              <label>{{ t('installOptGhProxy') }}<input v-model="installOpts.ghProxy" placeholder="https://ghproxy.net" /></label>
+              <label>{{ t('installOptIface') }}<input v-model="installOpts.iface" placeholder="eth0" /></label>
+            </div>
+          </div>
+          <p>{{ t('tokenInstallScriptDesc') }}</p>
+          <pre>{{ installScriptCommand }}</pre>
+          <button class="primary" @click="copyText(installScriptCommand)">{{ t('copyInstallCmd') }}</button>
+          <p>{{ t('tokenBinaryCmdDesc') }}</p>
+          <pre>{{ binaryRunCommand }}</pre>
+          <button class="primary" @click="copyText(binaryRunCommand)">{{ t('copyBinaryCmd') }}</button>
+        </div>
       </section>
     </div>
   </main>

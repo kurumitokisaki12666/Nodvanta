@@ -184,6 +184,28 @@ async function loadHistory(c: ServiceCheck) {
   }
 }
 
+function exportCheckCsv() {
+  if (!selectedCheck.value || !history.value.length) return
+  const rows = [
+    ['timestamp', 'ok', 'latency_ms', 'status_code', 'ssl_days_left', 'message'],
+    ...history.value.map((p) => [
+      new Date(p.ts * 1000).toISOString(),
+      p.ok ? '1' : '0',
+      String(p.latency_ms),
+      p.status_code == null ? '' : String(p.status_code),
+      p.ssl_days_left == null ? '' : String(p.ssl_days_left),
+      `"${(p.message || '').replace(/"/g, '""')}"`,
+    ]),
+  ]
+  const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `nodvanta-check-${selectedCheck.value.id}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 async function deleteCheck(id: number) {
   if (!window.confirm(t('confirmDeleteCheck'))) return
   try {
@@ -428,8 +450,13 @@ onMounted(() => {
 
   <!-- CHECK LATENCY & LOSS CHART -->
   <section v-if="selectedCheck" class="panel panel-body">
-    <div class="eyebrow">{{ t('checkHistoryEyebrow') }}</div>
-    <h2>{{ t('checkHistoryHeading', { name: selectedCheck.name, loss: lossPercent.toFixed(1) }) }}</h2>
+    <div class="panel-head" style="padding: 0 0 8px">
+      <div>
+        <div class="eyebrow">{{ t('checkHistoryEyebrow') }}</div>
+        <h2>{{ t('checkHistoryHeading', { name: selectedCheck.name, loss: lossPercent.toFixed(1) }) }}</h2>
+      </div>
+      <button v-if="history.length" class="mini" @click="exportCheckCsv">{{ t('exportCsvBtn') }}</button>
+    </div>
     <MetricChart
       :title="t('checkLatencyChartTitle', { name: selectedCheck.name })"
       :timestamps="historyTimestamps"

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0 - 2026-12-21
+- Traffic Calibration & Quota UX (`流量矫正`):
+  - Add migration `0011_traffic_calibration_and_ledger.sql` (`node_traffic_calibration`) and `PUT /api/v1/nodes/{id}/traffic-calibration` with audit logging (`node.traffic_calibration`).
+  - Support current-period traffic calibration in MB/GB (total or split RX/TX) with clear button; automatically resets on the next billing period and feeds into quota progress, public status, and `traffic_quota` alerts.
+  - Upgrade monthly quota input to GB/TB unit selector (stored as bytes, backward-compatible); add traffic accounting mode (`both` / `tx` / `rx` / `max`) and 7-day daily average exhaust forecast (requires ≥ 3 distinct days, otherwise shows `数据不足`).
+  - Verify counter wrap / agent restart never produces negative monthly deltas.
+- Remaining Value & Asset Ledger (`剩余价值与成本账`):
+  - Compute remaining days, remaining value (`price × remaining_days / cycle_days`), daily cost, and monthly normalized cost; localize billing cycles (`月付`/`季付`/`半年付`/`年付`/`两年付`/`三年付`/`一次性`) with legacy string mapping and automatic next-cycle renewal projection (`已自动续期推算`).
+  - Display remaining value + days inline in both admin fleet and `/status`, daily/cycle/unit costs in node detail & drawers, and multi-currency totals separately in top summary bars (never mixing currencies).
+  - Add dedicated **账目 / Ledger** tab (`LedgerPanel.vue`): Asset Overview, offline manual FX conversion, Resale Remaining Value Calculator (fixed price & target premium modes), Renewal Calendar + 7-day top reminder banner, Traffic Pool Overview (metered vs unmetered), and Cost Advisories (idle / offline paid / expired paid / high packet loss).
+- Layout & Ops Fixes:
+  - Pin admin sidebar (`.rail`) with `position: sticky; top: 0; height: 100vh` (switching root `overflow-x: hidden` to `overflow-x: clip`) and make node modals vertically scrollable with fixed Save action bar.
+  - Extract real client IP from `X-Forwarded-For` / `X-Real-IP` only when peer is loopback or private/Docker bridge (`127.0.0.1`, `172.17.0.1`, etc.).
+  - Localize historical English audit actors & details (`anonymous`, `cli`, `invalid password`, etc.) in the display layer.
+  - Add node maintenance windows (`maintenance_until`, suppresses alerts and marks `维护中`), batch node delete (`POST /api/v1/nodes/batch-delete`), one-click install command option generator, and service check CSV export.
+- Version Unification: Align version to `1.0.0` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 0.9.1 - 2026-12-21
 - Full Chinese & English Localization (`i18n`):
   - Migrate all user-visible UI strings across all 11 Vue components (`App.vue`, `PublicStatusView.vue`, `AlertsPanel.vue`, `ChecksPanel.vue`, `ToolsPanel.vue`, `MetricChart.vue`, `RegionMap.vue`, `OtpPanel.vue`, `Locations.vue`, `Themes.vue`, `PushPanel.vue`) into the strictly-typed `web/src/i18n.ts` dictionary with reactive language switching (`zh` default / `en`).

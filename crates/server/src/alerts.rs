@@ -329,6 +329,15 @@ pub async fn evaluate_all_alerts(
                     continue;
                 }
             }
+            // Suppress alerts while node is inside an active maintenance window
+            if meta
+                .maintenance_until
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|dt| dt.with_timezone(&Utc) > now)
+            {
+                continue;
+            }
 
             let breach_msg: Option<String> = match metric.as_str() {
                 "offline" => {
@@ -378,7 +387,12 @@ pub async fn evaluate_all_alerts(
                         (meta.traffic_quota_bytes, traffic_map.get(node_id))
                     {
                         if quota > 0 {
-                            let pct = (used.total_bytes as f64 / quota as f64) * 100.0;
+                            let effective_used = if used.calibrated_total_bytes > 0 {
+                                used.calibrated_total_bytes
+                            } else {
+                                used.total_bytes
+                            };
+                            let pct = (effective_used as f64 / quota as f64) * 100.0;
                             if pct >= threshold {
                                 Some(format!(
                                     "Node '{}' monthly traffic reached {:.1}% of quota (threshold {:.1}%).",

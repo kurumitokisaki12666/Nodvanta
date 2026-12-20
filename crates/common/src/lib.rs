@@ -16,6 +16,24 @@ pub struct MonthlyTrafficSummary {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub rx_offset_bytes: u64,
+    #[serde(default)]
+    pub tx_offset_bytes: u64,
+    #[serde(default)]
+    pub total_offset_bytes: u64,
+    #[serde(default)]
+    pub calibrated_rx_bytes: u64,
+    #[serde(default)]
+    pub calibrated_tx_bytes: u64,
+    #[serde(default)]
+    pub calibrated_total_bytes: u64,
+    #[serde(default)]
+    pub daily_avg_bytes: Option<u64>,
+    #[serde(default)]
+    pub projected_exceeds_quota: Option<bool>,
+    #[serde(default)]
+    pub projected_exhaust_date: Option<String>,
 }
 
 /// Default three-carrier targets (Node -> Mainland China).
@@ -194,6 +212,9 @@ pub struct NodeMetadata {
     pub expires_on: Option<String>,
     pub traffic_quota_bytes: Option<u64>,
     pub traffic_reset_day: Option<u8>,
+    pub traffic_mode: String,
+    pub sort_order: i32,
+    pub maintenance_until: Option<String>,
     pub notes: String,
     pub public: bool,
 }
@@ -236,6 +257,17 @@ impl NodeMetadata {
         if let Some(date) = &self.expires_on {
             if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
                 return Err("expires_on");
+            }
+        }
+        if !matches!(
+            self.traffic_mode.as_str(),
+            "" | "both" | "tx" | "rx" | "max"
+        ) {
+            return Err("traffic_mode");
+        }
+        if let Some(maint) = &self.maintenance_until {
+            if !maint.is_empty() && DateTime::parse_from_rfc3339(maint).is_err() {
+                return Err("maintenance_until");
             }
         }
         Ok(())

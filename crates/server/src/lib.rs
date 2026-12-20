@@ -242,9 +242,14 @@ pub fn router(state: AppState) -> Router {
             post(backup::import_backup).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
+        .route("/api/v1/nodes/batch-delete", post(batch_delete_nodes))
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
         .route("/api/v1/nodes/{id}/metrics", get(metrics::get_node_metrics))
         .route("/api/v1/nodes/{id}/sanwang", get(metrics::get_node_sanwang))
+        .route(
+            "/api/v1/nodes/{id}/traffic-calibration",
+            put(metrics::upsert_traffic_calibration),
+        )
         .route(
             "/api/v1/sanwang/history",
             delete(metrics::clear_sanwang_history),
@@ -640,16 +645,49 @@ pub(crate) fn consume_bucket(state: &AppState, key: &str, capacity: f64, refill:
     }
 }
 
+fn is_trusted_proxy_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private() // 10.0.0.0/8, 172.16.0.0/12 (Docker bridge), 192.168.0.0/16
+                || v4.is_link_local()
+        }
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+pub fn extract_client_ip(direct_ip: Option<std::net::IpAddr>, headers: &HeaderMap) -> String {
+    let Some(peer) = direct_ip else {
+        return "in-process-test".to_owned();
+    };
+    if is_trusted_proxy_ip(peer) {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next().map(str::trim) {
+                if first.parse::<std::net::IpAddr>().is_ok() {
+                    return first.to_owned();
+                }
+            }
+        }
+        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = xri.trim();
+            if trimmed.parse::<std::net::IpAddr>().is_ok() {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    peer.to_string()
+}
+
 async fn limit_requests(
     State(state): State<AppState>,
     request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let ip = request
+    let direct_ip = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(addr)| addr.ip().to_string())
-        .unwrap_or_else(|| "in-process-test".to_owned());
+        .map(|ConnectInfo(addr)| addr.ip());
+    let ip = extract_client_ip(direct_ip, request.headers());
     if !consume_bucket(
         &state,
         &format!("request:{ip}"),
@@ -893,6 +931,10 @@ async fn delete_node(
         .bind(&id)
         .execute(&state.db)
         .await;
+    let _ = sqlx::query("DELETE FROM node_traffic_calibration WHERE node_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await;
     let _ = sqlx::query("DELETE FROM node_runtime_state WHERE node_id = ?")
         .bind(&id)
         .execute(&state.db)
@@ -915,6 +957,56 @@ async fn delete_node(
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct BatchDeleteNodes {
+    ids: Vec<String>,
+}
+
+async fn batch_delete_nodes(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Json(input): Json<BatchDeleteNodes>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if input.ids.is_empty() || input.ids.len() > 100 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut deleted = 0u64;
+    for id in &input.ids {
+        if !valid_node_id(id) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let res = sqlx::query("DELETE FROM nodes WHERE id = ?")
+            .bind(id)
+            .execute(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if res.rows_affected() > 0 {
+            deleted += 1;
+            for sql in [
+                "DELETE FROM node_metrics_raw WHERE node_id = ?",
+                "DELETE FROM node_metrics_rollup WHERE node_id = ?",
+                "DELETE FROM node_traffic_monthly WHERE node_id = ?",
+                "DELETE FROM node_traffic_calibration WHERE node_id = ?",
+                "DELETE FROM node_runtime_state WHERE node_id = ?",
+                "DELETE FROM node_sanwang_raw WHERE node_id = ?",
+                "DELETE FROM node_sanwang_hourly WHERE node_id = ?",
+            ] {
+                let _ = sqlx::query(sql).bind(id).execute(&state.db).await;
+            }
+        }
+    }
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.batch_delete",
+        &format!("{deleted} nodes"),
+        &peer.0,
+        "batch deleted nodes and revoked tokens",
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
 async fn rotate_token(
@@ -1711,6 +1803,7 @@ mod tests {
                                 traffic_reset_day: Some(1),
                                 notes: "primary".into(),
                                 public: true,
+                                ..Default::default()
                             },
                         })
                         .unwrap(),
@@ -3178,5 +3271,145 @@ alert_rules: []
         .await
         .unwrap();
         assert_eq!(firing_perm.0, 0);
+    }
+
+    #[test]
+    fn extracts_real_client_ip_only_from_trusted_local_or_docker_proxy() {
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.42, 10.0.0.1"),
+        );
+        // Trusted Docker bridge peer -> uses leftmost XFF IP
+        assert_eq!(
+            extract_client_ip(Some("172.17.0.1".parse().unwrap()), &hdrs),
+            "203.0.113.42"
+        );
+        // Trusted loopback peer -> uses XFF IP
+        assert_eq!(
+            extract_client_ip(Some("127.0.0.1".parse().unwrap()), &hdrs),
+            "203.0.113.42"
+        );
+        // Untrusted public peer -> ignores spoofed XFF header
+        assert_eq!(
+            extract_client_ip(Some("198.51.100.9".parse().unwrap()), &hdrs),
+            "198.51.100.9"
+        );
+    }
+
+    #[tokio::test]
+    async fn traffic_calibration_updates_public_status_and_resets_next_period() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let state = AppState {
+            db: db.clone(),
+            secure_cookie: false,
+            limiter: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let app = router(state.clone()).layer(Extension(PeerIp("127.0.0.1".into())));
+        let (app, cookie, csrf) = login(app).await;
+
+        let create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "cal-node".into(),
+                            metadata: NodeMetadata {
+                                name: "Calibrated VPS".into(),
+                                price_amount: Some(30.0),
+                                currency: "CNY".into(),
+                                billing_cycle: "monthly".into(),
+                                expires_on: Some("2027-01-04".into()),
+                                traffic_quota_bytes: Some(100 * 1024 * 1024 * 1024),
+                                traffic_reset_day: Some(1),
+                                public: true,
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::CREATED);
+
+        // Apply 20 GiB total calibration offset
+        let offset_20g: u64 = 20 * 1024 * 1024 * 1024;
+        let cal = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/nodes/cal-node/traffic-calibration")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"total_offset_bytes":{offset_20g}}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cal.status(), StatusCode::NO_CONTENT);
+
+        // Public status reflects 20 GiB immediately and marks calibration_offset_bytes
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_data: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let mt = pub_data.nodes[0].monthly_traffic.as_ref().unwrap();
+        assert_eq!(mt.total_bytes, offset_20g);
+        assert_eq!(mt.calibration_offset_bytes, offset_20g);
+
+        // Audit log recorded node.traffic_calibration
+        let audit_cnt: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_logs WHERE action = 'node.traffic_calibration' AND target = 'cal-node'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(audit_cnt.0, 1);
+
+        // Next billing period automatically has no calibration
+        let next_month = Utc::now() + chrono::Duration::days(35);
+        let next_map = metrics::load_monthly_traffic_map(
+            &state.db,
+            &[(
+                "cal-node".into(),
+                NodeMetadata {
+                    traffic_reset_day: Some(1),
+                    ..Default::default()
+                },
+            )],
+            next_month,
+        )
+        .await
+        .unwrap();
+        assert!(!next_map.contains_key("cal-node"));
     }
 }

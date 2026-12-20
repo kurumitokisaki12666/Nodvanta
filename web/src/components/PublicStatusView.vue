@@ -11,6 +11,7 @@ import {
   type Lang,
   type MessageKey,
 } from '../i18n'
+import { fmtMoney, formatCurrencyMap } from '../valuation'
 import MetricChart from './MetricChart.vue'
 
 type PublicTraffic = {
@@ -19,6 +20,24 @@ type PublicTraffic = {
   total_bytes: number
   quota_bytes: number | null
   reset_day: number | null
+  calibration_offset_bytes?: number
+  traffic_mode?: string
+  daily_avg_bytes?: number | null
+  projected_exceeds_quota?: boolean | null
+  projected_exhaust_date?: string | null
+}
+
+type NodeValuation = {
+  price_amount: number
+  currency: string
+  billing_cycle: string
+  cycle_days: number
+  effective_expires_on: string | null
+  auto_renewed: boolean
+  remaining_days: number | null
+  remaining_value: number | null
+  daily_cost: number | null
+  monthly_cost: number
 }
 
 type PublicSanwangCarrier = {
@@ -92,6 +111,8 @@ type PublicNode = {
   os_name: string | null
   arch: string | null
   sanwang: PublicSanwang | null
+  valuation?: NodeValuation | null
+  in_maintenance?: boolean
   kernel?: string
   mounts?: { mount_point: string; used_bytes: number; total_bytes: number }[]
   daily?: (number | null)[]
@@ -121,6 +142,9 @@ type PublicStatus = {
     total_monthly_traffic_bytes: number
     total_rx_bps: number
     total_tx_bps: number
+    remaining_value_by_currency?: Record<string, number>
+    monthly_cost_by_currency?: Record<string, number>
+    unpriced_nodes?: number
   }
   nodes: PublicNode[]
   checks: PublicCheck[]
@@ -500,6 +524,14 @@ onUnmounted(() => {
           >{{ t('statusMonthly') }}
           <b>{{ fmtBytes(data.summary.total_monthly_traffic_bytes, true) }}</b></span
         >
+        <span v-if="data.summary.remaining_value_by_currency && Object.keys(data.summary.remaining_value_by_currency).length"
+          >{{ t('remainingTotalLabel') }}
+          <b>{{ formatCurrencyMap(data.summary.remaining_value_by_currency) }}</b></span
+        >
+        <span v-if="data.summary.monthly_cost_by_currency && Object.keys(data.summary.monthly_cost_by_currency).length"
+          >{{ t('monthlyCost') }}
+          <b>{{ formatCurrencyMap(data.summary.monthly_cost_by_currency) }}</b></span
+        >
       </div>
       <nav>
         <button @click="emit('toggleTheme')" :aria-label="t('themeChangeAria', { name: themeLabel })">
@@ -561,7 +593,7 @@ onUnmounted(() => {
                   >{{ n.name }}</strong
                 >
                 <small>{{
-                  [n.region, n.provider, n.group_name].filter(Boolean).join(' · ') || statusText(n.status)
+                  [n.region, n.provider, n.group_name, n.in_maintenance ? t('inMaintenance') : ''].filter(Boolean).join(' · ') || statusText(n.status)
                 }}</small>
               </span>
               <span v-for="m in pairs(n)" :key="m.name" class="reading" :class="m.level">
@@ -589,7 +621,7 @@ onUnmounted(() => {
                 /></b>
               </span>
               <span class="traffic">
-                <small>{{ t('statusMonthlyShort') }}</small>
+                <small>{{ t('statusMonthlyShort') }}<template v-if="(n.monthly_traffic?.calibration_offset_bytes ?? 0) > 0"> · {{ t('calibrationBadge') }}</template></small>
                 <b><Quantity :value="fmtBytes(n.monthly_traffic?.total_bytes, true)" /></b>
                 <small v-if="n.monthly_traffic?.quota_bytes"
                   >/ {{ fmtBytes(n.monthly_traffic.quota_bytes, true) }} ·
@@ -622,9 +654,17 @@ onUnmounted(() => {
                           ? 'warn'
                           : ''
                   "
-                  >{{ fmtExpiry(n.days_until_expiry) }}</b
+                  >{{
+                    n.valuation?.remaining_value != null && n.days_until_expiry != null
+                      ? t('remainingValuePair', {
+                          val: fmtMoney(n.valuation.remaining_value, n.valuation.currency),
+                          days: fmtExpiry(n.days_until_expiry, true),
+                        })
+                      : fmtExpiry(n.days_until_expiry)
+                  }}</b
                 >
-                <small
+                <small v-if="n.valuation?.auto_renewed">{{ t('autoRenewedTag') }}</small>
+                <small v-else
                   >{{ t('statusSeen') }}
                   {{
                     n.last_seen_seconds_ago == null
@@ -679,8 +719,31 @@ onUnmounted(() => {
                   }}</span>
                   <span
                     >{{ t('statusExpiry') }} {{ n.expires_on || '—' }} ·
-                    {{ fmtExpiry(n.days_until_expiry) }}</span
+                    {{ fmtExpiry(n.days_until_expiry) }}
+                    <template v-if="n.valuation?.auto_renewed"> · {{ t('autoRenewedTag') }}</template></span
                   >
+                  <span v-if="n.valuation">
+                    {{ t('cycleTotalLabel', { val: fmtMoney(n.valuation.price_amount, n.valuation.currency) }) }}
+                    <template v-if="n.valuation.daily_cost != null">
+                      · {{ t('dailyCostLabel', { val: fmtMoney(n.valuation.daily_cost, n.valuation.currency) }) }}</template
+                    >
+                    <template v-if="n.valuation.monthly_cost > 0 && n.mem_total_bytes">
+                      · {{ t('unitCostRam', { val: fmtMoney(n.valuation.monthly_cost / (n.mem_total_bytes / 1073741824), n.valuation.currency) }) }}</template
+                    >
+                    <template v-if="n.valuation.monthly_cost > 0 && n.monthly_traffic?.quota_bytes">
+                      · {{ t('unitCostQuota', { val: fmtMoney(n.valuation.monthly_cost / (n.monthly_traffic.quota_bytes / 1099511627776), n.valuation.currency) }) }}</template
+                    >
+                  </span>
+                  <span v-if="n.monthly_traffic?.quota_bytes">
+                    {{ t('forecastRemaining', { val: fmtBytes(Math.max(0, n.monthly_traffic.quota_bytes - n.monthly_traffic.total_bytes)) }) }} ·
+                    <template v-if="n.monthly_traffic.daily_avg_bytes != null">
+                      {{ t('forecastDailyAvg', { val: fmtBytes(n.monthly_traffic.daily_avg_bytes) }) }}
+                      <template v-if="n.monthly_traffic.projected_exhaust_date">
+                        · {{ n.monthly_traffic.projected_exceeds_quota ? t('forecastWillExceed', { date: n.monthly_traffic.projected_exhaust_date }) : t('forecastSafe', { date: n.monthly_traffic.projected_exhaust_date }) }}</template
+                      >
+                    </template>
+                    <template v-else>{{ t('forecastInsufficient') }}</template>
+                  </span>
                   <span
                     >{{ t('statusSeen') }}
                     {{ n.last_seen ? new Date(n.last_seen).toLocaleString() : '—' }}</span

@@ -5,6 +5,7 @@
 
 :root,
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
@@ -46,6 +47,7 @@
 }
 
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg-base: #f1f4f7;
   --surface: #ffffff;
   --surface-subtle: #f0f3f6;
@@ -77,6 +79,7 @@
 
 /* Kurumi (狂三) theme: same quiet dark base, deep crimson accent ONLY on small elements */
 :root[data-theme="kurumi"] {
+  color-scheme: dark;
   --bg-base: #0d0e12;
   --surface: #191a21;
   --surface-subtle: #14151c;
@@ -106,5 +109,5 @@
   --track-bg: #222029;
 }
 
-:root[data-theme="frost"] {--bg-base:#111c24;--surface:#1a2b37;--accent:#7ed4d9;--surface-hover:#223645}
+:root[data-theme="frost"] {color-scheme:dark;--bg-base:#111c24;--surface:#1a2b37;--input-bg:#0f1922;--accent:#7ed4d9;--surface-hover:#223645}
 [data-theme="frost"] :is(.status-topbar,.topbar,.fold.open) {background:rgba(34,54,69,.68);backdrop-filter:blur(14px)}
