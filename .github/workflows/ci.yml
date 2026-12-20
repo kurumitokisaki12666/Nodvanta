@@ -72,7 +72,6 @@ jobs:
             -p 127.0.0.1:8080:8080 \
             -v nodvanta-ci-data:/data \
             -e NODVANTA_ADMIN_PASSWORD=ci-healthcheck-password-2026 \
-            -e NODVANTA_SECURE_COOKIE=false \
             --read-only \
             --tmpfs /tmp \
             --cap-drop=ALL \
