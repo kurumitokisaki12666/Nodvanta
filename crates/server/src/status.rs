@@ -176,7 +176,7 @@ async fn load_node_sparkline_1h(
     .await
     .unwrap_or_default();
 
-    let raw_points: Vec<PublicSparkPoint> = if !rollup_rows.is_empty() {
+    let raw_points: Vec<PublicSparkPoint> = if rollup_rows.len() >= 2 {
         rollup_rows
             .into_iter()
             .map(|(ts, cpu, mem_u, mem_t, rx, tx)| PublicSparkPoint {

@@ -104,14 +104,6 @@ const themeLabel = computed(() => {
   return isZh.value ? '浅色' : 'Light'
 })
 
-function regionFlag(region: string): string {
-  const code = region.trim().slice(0, 2).toUpperCase()
-  if (/^[A-Z]{2}$/.test(code)) {
-    return String.fromCodePoint(0x1f1e6 + (code.charCodeAt(0) - 65), 0x1f1e6 + (code.charCodeAt(1) - 65))
-  }
-  return '🌐'
-}
-
 function fmtBytes(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '—'
   if (n === 0) return '0 B'
@@ -323,8 +315,7 @@ onMounted(() => {
           <div class="node-card-head">
             <div class="node-card-title-wrap">
               <div class="region-badge" :title="n.region || 'Global'">
-                <span>{{ regionFlag(n.region) }}</span>
-                <span v-if="n.region" class="region-code">{{ n.region }}</span>
+                <span class="region-code">{{ n.region ? n.region.toUpperCase() : '🌐' }}</span>
               </div>
               <div style="min-width: 0">
                 <div class="node-card-title">{{ n.name }}</div>
@@ -392,7 +383,10 @@ onMounted(() => {
             </div>
             <div class="spec-box">
               <div class="spec-label">{{ isZh ? '实时速率' : 'Network' }}</div>
-              <div class="spec-val">↓{{ fmtRate(n.network_rx_bps) }} ↑{{ fmtRate(n.network_tx_bps) }}</div>
+              <div class="spec-val spec-rate">
+                <span>↓ {{ fmtRate(n.network_rx_bps) }}</span>
+                <span>↑ {{ fmtRate(n.network_tx_bps) }}</span>
+              </div>
             </div>
             <div class="spec-box">
               <div class="spec-label">{{ isZh ? '到期倒计时' : 'Expiry' }}</div>
