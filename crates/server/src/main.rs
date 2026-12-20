@@ -1,4 +1,6 @@
-use nodvanta_server::{bootstrap_admin, connect_and_migrate, serve, AppState};
+use nodvanta_server::{
+    bootstrap_admin, connect_and_migrate, reset_admin_password, serve, AppState,
+};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -20,6 +22,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
+    let reset_password_mode = env::args().any(|arg| arg == "--reset-admin-password");
     let file = env::var("NODVANTA_CONFIG")
         .ok()
         .map(fs::read_to_string)
@@ -32,6 +35,16 @@ async fn main() -> anyhow::Result<()> {
         .or(file.database_url)
         .unwrap_or_else(|| "sqlite://nodvanta.db?mode=rwc".into());
     let db = connect_and_migrate(&db_url).await?;
+    if reset_password_mode {
+        let password = env::var("NODVANTA_ADMIN_PASSWORD").map_err(|_| {
+            anyhow::anyhow!(
+                "--reset-admin-password requires NODVANTA_ADMIN_PASSWORD (12-1024 bytes)"
+            )
+        })?;
+        reset_admin_password(&db, &password).await?;
+        tracing::info!("Admin password updated and all active sessions revoked");
+        return Ok(());
+    }
     if let Ok(password) = env::var("NODVANTA_ADMIN_PASSWORD") {
         if !password.is_empty() {
             bootstrap_admin(&db, &password).await?;

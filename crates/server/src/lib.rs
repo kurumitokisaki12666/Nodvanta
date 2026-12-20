@@ -1,14 +1,17 @@
+pub mod backup;
+pub mod security;
+
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Extension, Path, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -47,7 +50,15 @@ pub struct Bucket {
 }
 
 #[derive(Clone)]
-struct PeerIp(String);
+pub struct PeerIp(pub String);
+
+#[derive(Clone)]
+pub struct CurrentSession {
+    pub id: String,
+    pub token_hash: String,
+    pub csrf_token: String,
+    pub expires_at: i64,
+}
 
 #[derive(Deserialize)]
 struct LoginRequest {
@@ -112,6 +123,71 @@ pub async fn bootstrap_admin(db: &SqlitePool, password: &str) -> anyhow::Result<
     Ok(())
 }
 
+pub async fn reset_admin_password(db: &SqlitePool, password: &str) -> anyhow::Result<()> {
+    if password.len() < 12 || password.len() > 1024 {
+        anyhow::bail!("NODVANTA_ADMIN_PASSWORD must be 12..=1024 bytes");
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .to_string();
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admins")
+        .fetch_one(db)
+        .await?;
+    if existing == 0 {
+        sqlx::query(
+            "INSERT INTO admins(id, username, password_hash, created_at) VALUES(1, 'admin', ?, ?)",
+        )
+        .bind(hash)
+        .bind(Utc::now().to_rfc3339())
+        .execute(db)
+        .await?;
+    } else {
+        sqlx::query("UPDATE admins SET password_hash = ? WHERE username = 'admin'")
+            .bind(hash)
+            .execute(db)
+            .await?;
+    }
+    sqlx::query("DELETE FROM sessions").execute(db).await?;
+    let _ = record_audit(
+        db,
+        "cli",
+        "auth.password_reset_cli",
+        "admin",
+        "local",
+        "admin password reset via CLI and all sessions revoked",
+    )
+    .await;
+    Ok(())
+}
+
+pub async fn record_audit(
+    db: &SqlitePool,
+    actor: &str,
+    action: &str,
+    target: &str,
+    ip_address: &str,
+    detail: &str,
+) -> anyhow::Result<()> {
+    let truncate = |s: &str, max: usize| -> String {
+        s.chars().filter(|c| !c.is_control()).take(max).collect()
+    };
+    sqlx::query(
+        "INSERT INTO audit_logs(created_at, actor, action, target, ip_address, detail)
+         VALUES(?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .bind(truncate(actor, 64))
+    .bind(truncate(action, 64))
+    .bind(truncate(target, 128))
+    .bind(truncate(ip_address, 64))
+    .bind(truncate(detail, 512))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(|| async { "ok" }))
@@ -120,6 +196,18 @@ pub fn router(state: AppState) -> Router {
     let authenticated = Router::new()
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
+        .route("/api/v1/auth/password", post(security::change_password))
+        .route("/api/v1/auth/sessions", get(security::list_sessions))
+        .route(
+            "/api/v1/auth/sessions/{id}",
+            delete(security::revoke_session),
+        )
+        .route("/api/v1/audit-logs", get(security::list_audit_logs))
+        .route("/api/v1/backup/export", get(backup::export_backup))
+        .route(
+            "/api/v1/backup/import",
+            post(backup::import_backup).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
         .route("/api/v1/nodes/{id}", put(update_node).delete(delete_node))
         .route("/api/v1/nodes/{id}/token/rotate", post(rotate_token))
@@ -137,7 +225,7 @@ pub fn router(state: AppState) -> Router {
         .merge(authenticated)
         .merge(heartbeat_router)
         .fallback(serve_web)
-        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limit_requests,
@@ -253,6 +341,7 @@ fn hash_secret(secret: &str) -> String {
 async fn login(
     State(state): State<AppState>,
     Extension(peer): Extension<PeerIp>,
+    headers: HeaderMap,
     Json(input): Json<LoginRequest>,
 ) -> Result<Response, StatusCode> {
     if !consume_bucket(
@@ -264,6 +353,15 @@ async fn login(
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     if input.username != "admin" || input.password.len() > 1024 {
+        let _ = record_audit(
+            &state.db,
+            "anonymous",
+            "auth.login_failed",
+            &input.username,
+            &peer.0,
+            "invalid username or password length",
+        )
+        .await;
         return Err(StatusCode::UNAUTHORIZED);
     }
     let row =
@@ -277,21 +375,53 @@ async fn login(
         .verify_password(input.password.as_bytes(), &parsed)
         .is_err()
     {
+        let _ = record_audit(
+            &state.db,
+            "anonymous",
+            "auth.login_failed",
+            "admin",
+            &peer.0,
+            "invalid password",
+        )
+        .await;
         return Err(StatusCode::UNAUTHORIZED);
     }
     let token = random_secret(64);
+    let token_hash = hash_secret(&token);
+    let session_id = random_secret(24);
     let csrf = random_secret(48);
     let expires = Utc::now() + Duration::seconds(SESSION_TTL_SECONDS);
+    let user_agent: String = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
     sqlx::query(
-        "INSERT INTO sessions(token_hash, csrf_token, created_at, expires_at) VALUES(?, ?, ?, ?)",
+        "INSERT INTO sessions(token_hash, csrf_token, created_at, expires_at, id, ip_address, user_agent)
+         VALUES(?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(hash_secret(&token))
+    .bind(&token_hash)
     .bind(&csrf)
     .bind(Utc::now().timestamp())
     .bind(expires.timestamp())
+    .bind(&session_id)
+    .bind(&peer.0)
+    .bind(&user_agent)
     .execute(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "auth.login",
+        &session_id,
+        &peer.0,
+        "login succeeded",
+    )
+    .await;
     let mut response = Json(LoginResponse {
         csrf_token: csrf,
         expires_at: expires,
@@ -367,62 +497,85 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-async fn session(state: &AppState, headers: &HeaderMap) -> Result<(String, String), StatusCode> {
+async fn session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, CurrentSession), StatusCode> {
     let token = cookie_value(headers, "nodvanta_session").ok_or(StatusCode::UNAUTHORIZED)?;
-    let row = sqlx::query_as::<_, (String, i64)>(
-        "SELECT csrf_token, expires_at FROM sessions WHERE token_hash = ?",
+    let token_hash = hash_secret(&token);
+    let row = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT id, csrf_token, expires_at FROM sessions WHERE token_hash = ?",
     )
-    .bind(hash_secret(&token))
+    .bind(&token_hash)
     .fetch_optional(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
-    if row.1 <= Utc::now().timestamp() {
+    if row.2 <= Utc::now().timestamp() {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok((token, row.0))
+    Ok((
+        token,
+        CurrentSession {
+            id: row.0,
+            token_hash,
+            csrf_token: row.1,
+            expires_at: row.2,
+        },
+    ))
 }
 
 async fn require_session(
     State(state): State<AppState>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let (token, csrf) = session(&state, request.headers()).await?;
+    let (token, current) = session(&state, request.headers()).await?;
     if request.method() != Method::GET && request.method() != Method::HEAD {
         let supplied = request
             .headers()
             .get("x-csrf-token")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if supplied.is_empty() || supplied != csrf {
+        if supplied.is_empty() || supplied != current.csrf_token {
             return Err(StatusCode::FORBIDDEN);
         }
     }
+    request.extensions_mut().insert(current);
     let mut response = next.run(request).await;
     response.extensions_mut().insert(token);
     Ok(response)
 }
 
 async fn me(
-    State(state): State<AppState>,
-    headers: HeaderMap,
+    Extension(current): Extension<CurrentSession>,
 ) -> Result<Json<LoginResponse>, StatusCode> {
-    let (_, csrf_token) = session(&state, &headers).await?;
-    let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECONDS);
+    let expires_at = DateTime::from_timestamp(current.expires_at, 0).unwrap_or_else(Utc::now);
     Ok(Json(LoginResponse {
-        csrf_token,
+        csrf_token: current.csrf_token,
         expires_at,
     }))
 }
 
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let (token, _) = session(&state, &headers).await?;
+async fn logout(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
+    Extension(current): Extension<CurrentSession>,
+) -> Result<Response, StatusCode> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
-        .bind(hash_secret(&token))
+        .bind(&current.token_hash)
         .execute(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "auth.logout",
+        &current.id,
+        &peer.0,
+        "logged out",
+    )
+    .await;
     let mut response = StatusCode::NO_CONTENT.into_response();
     let secure = if state.secure_cookie { "; Secure" } else { "" };
     let clear_cookie =
@@ -436,6 +589,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
 
 async fn create_node(
     State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
     Json(input): Json<CreateNode>,
 ) -> Result<(StatusCode, Json<CreatedNode>), StatusCode> {
     if !valid_node_id(&input.id) || input.metadata.validate().is_err() {
@@ -459,6 +613,15 @@ async fn create_node(
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         })?;
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.create",
+        &input.id,
+        &peer.0,
+        &input.metadata.name,
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(CreatedNode {
@@ -471,6 +634,7 @@ async fn create_node(
 
 async fn update_node(
     State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
     Path(id): Path<String>,
     Json(metadata): Json<NodeMetadata>,
 ) -> Result<StatusCode, StatusCode> {
@@ -479,33 +643,53 @@ async fn update_node(
     }
     let result = sqlx::query("UPDATE nodes SET metadata = ? WHERE id = ?")
         .bind(serde_json::to_string(&metadata).map_err(|_| StatusCode::BAD_REQUEST)?)
-        .bind(id)
+        .bind(&id)
         .execute(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.update",
+        &id,
+        &peer.0,
+        &metadata.name,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_node(
     State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let result = sqlx::query("DELETE FROM nodes WHERE id = ?")
-        .bind(id)
+        .bind(&id)
         .execute(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.delete",
+        &id,
+        &peer.0,
+        "node deleted and token revoked",
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn rotate_token(
     State(state): State<AppState>,
+    Extension(peer): Extension<PeerIp>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let token = random_secret(64);
@@ -513,13 +697,22 @@ async fn rotate_token(
         "UPDATE nodes SET token_hash = ?, token_generation = token_generation + 1 WHERE id = ?",
     )
     .bind(hash_secret(&token))
-    .bind(id)
+    .bind(&id)
     .execute(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    let _ = record_audit(
+        &state.db,
+        "admin",
+        "node.token_rotate",
+        &id,
+        &peer.0,
+        "node token rotated",
+    )
+    .await;
     Ok(Json(serde_json::json!({ "token": token })))
 }
 
@@ -1063,5 +1256,366 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(post.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn password_change_session_revocation_and_audit_logs_work() {
+        let app = test_app().await;
+        let (app, cookie1, csrf1) = login(app).await;
+        let (app, cookie2, _csrf2) = login(app).await;
+
+        let sessions_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/sessions")
+                    .header(header::COOKIE, &cookie1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sessions_resp.status(), StatusCode::OK);
+        let sessions: Vec<security::SessionInfo> = serde_json::from_slice(
+            &to_bytes(sessions_resp.into_body(), 16 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sessions.len(), 2);
+        let other_session = sessions.iter().find(|s| !s.current).unwrap();
+
+        let revoke_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/auth/sessions/{}", other_session.id))
+                    .header(header::COOKIE, &cookie1)
+                    .header("x-csrf-token", &csrf1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoke_resp.status(), StatusCode::NO_CONTENT);
+
+        let revoked_me = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::COOKIE, &cookie2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked_me.status(), StatusCode::UNAUTHORIZED);
+
+        let bad_pw = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/password")
+                    .header(header::COOKIE, &cookie1)
+                    .header("x-csrf-token", &csrf1)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"current_password":"wrong-password","new_password":"brand-new-strong-password-2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_pw.status(), StatusCode::UNAUTHORIZED);
+
+        let change_pw = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/password")
+                    .header(header::COOKIE, &cookie1)
+                    .header("x-csrf-token", &csrf1)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"current_password":"correct-horse-battery-staple","new_password":"brand-new-strong-password-2026","revoke_other_sessions":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(change_pw.status(), StatusCode::NO_CONTENT);
+
+        let new_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"brand-new-strong-password-2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(new_login.status(), StatusCode::OK);
+
+        let audits_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/audit-logs?limit=20")
+                    .header(header::COOKIE, &cookie1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(audits_resp.status(), StatusCode::OK);
+        let audits: Vec<security::AuditLogEntry> =
+            serde_json::from_slice(&to_bytes(audits_resp.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert!(audits.iter().any(|a| a.action == "auth.password_change"));
+        assert!(audits.iter().any(|a| a.action == "auth.session_revoke"));
+        assert!(audits.iter().any(|a| a.action == "auth.login"));
+    }
+
+    #[tokio::test]
+    async fn backup_export_excludes_tokens_and_import_requires_rotation() {
+        let app1 = test_app().await;
+        let (app1, cookie1, csrf1) = login(app1).await;
+
+        let create_resp = app1
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::COOKIE, &cookie1)
+                    .header("x-csrf-token", &csrf1)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&CreateNode {
+                            id: "tokyo-01".into(),
+                            metadata: NodeMetadata {
+                                name: "Tokyo Edge".into(),
+                                group_name: "prod".into(),
+                                tags: vec!["jp".into(), "edge".into()],
+                                region: "JP".into(),
+                                provider: "Vultr".into(),
+                                price_amount: Some(5.0),
+                                currency: "USD".into(),
+                                billing_cycle: "monthly".into(),
+                                expires_on: Some("2027-01-15".into()),
+                                traffic_quota_bytes: Some(1_000_000_000_000),
+                                traffic_reset_day: Some(1),
+                                notes: "primary".into(),
+                                public: true,
+                            },
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(create_resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+
+        let export_resp = app1
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/backup/export")
+                    .header(header::COOKIE, &cookie1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_resp.status(), StatusCode::OK);
+        let export_bytes = to_bytes(export_resp.into_body(), 64 * 1024).await.unwrap();
+        let export_text = std::str::from_utf8(&export_bytes).unwrap();
+        assert!(!export_text.contains(&created.token));
+        let bundle: backup::BackupBundle = serde_json::from_slice(&export_bytes).unwrap();
+        assert_eq!(bundle.format_version, 1);
+        assert_eq!(bundle.nodes.len(), 1);
+        assert_eq!(bundle.nodes[0].id, "tokyo-01");
+
+        // Import into a brand new server instance
+        let app2 = test_app().await;
+        let (app2, cookie2, csrf2) = login(app2).await;
+        let import_resp = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/backup/import")
+                    .header(header::COOKIE, &cookie2)
+                    .header("x-csrf-token", &csrf2)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(export_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_resp.status(), StatusCode::OK);
+        let result: backup::ImportResult =
+            serde_json::from_slice(&to_bytes(import_resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(result.created_nodes, 1);
+        assert_eq!(result.nodes_needing_token_rotation, vec!["tokyo-01"]);
+
+        // Old token must not work on the imported instance
+        let stale_hb = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/tokyo-01/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", created.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_hb.status(), StatusCode::UNAUTHORIZED);
+
+        // Rotate token and verify heartbeat now succeeds
+        let rot_resp = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/tokyo-01/token/rotate")
+                    .header(header::COOKIE, &cookie2)
+                    .header("x-csrf-token", &csrf2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rotated: serde_json::Value =
+            serde_json::from_slice(&to_bytes(rot_resp.into_body(), 4096).await.unwrap()).unwrap();
+        let new_token = rotated["token"].as_str().unwrap();
+
+        let ok_hb = app2
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/tokyo-01/heartbeat")
+                    .header(header::AUTHORIZATION, format!("Bearer {new_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&telemetry()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_hb.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn migration_upgrades_0_0_3_database_preserving_data() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // Simulate a 0.0.3 database with migrations 0001 and 0002 applied
+        sqlx::query(
+            "CREATE TABLE _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let m1 = include_str!("../migrations/0001_initial.sql");
+        let m2 = include_str!("../migrations/0002_secure_nodes.sql");
+        for stmt in m1.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            sqlx::query(stmt).execute(&db).await.unwrap();
+        }
+        for stmt in m2.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            sqlx::query(stmt).execute(&db).await.unwrap();
+        }
+        // Record 0001 and 0002 in _sqlx_migrations by running migrations on a temp DB to get exact checksums
+        let ref_db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&ref_db).await.unwrap();
+        let rows: Vec<(i64, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, description, checksum FROM _sqlx_migrations WHERE version IN (1, 2) ORDER BY version",
+        )
+        .fetch_all(&ref_db)
+        .await
+        .unwrap();
+        for (version, desc, checksum) in rows {
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
+                 VALUES(?, ?, 1, ?, 1)",
+            )
+            .bind(version)
+            .bind(desc)
+            .bind(checksum)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        // Insert 0.0.3 rows
+        sqlx::query(
+            "INSERT INTO sessions(token_hash, csrf_token, created_at, expires_at)
+             VALUES('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'csrf-old', 1700000000, 1900000000)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO nodes(id, metadata, token_hash, token_generation)
+             VALUES('v003-node', '{\"name\":\"Legacy v0.0.3\"}', 'abc', 1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Run full migrations (upgrades from 0.0.3 -> current)
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+
+        let (session_id,): (String,) =
+            sqlx::query_as("SELECT id FROM sessions WHERE csrf_token = 'csrf-old'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(session_id, "0123456789abcdef01234567");
+
+        let (node_meta,): (String,) =
+            sqlx::query_as("SELECT metadata FROM nodes WHERE id = 'v003-node'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(node_meta.contains("Legacy v0.0.3"));
+
+        // Verify reset_admin_password works on upgraded DB
+        reset_admin_password(&db, "reset-cli-password-2026")
+            .await
+            .unwrap();
+        let remaining_sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(remaining_sessions, 0);
     }
 }
