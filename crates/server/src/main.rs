@@ -33,7 +33,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "sqlite://nodvanta.db?mode=rwc".into());
     let db = connect_and_migrate(&db_url).await?;
     if let Ok(password) = env::var("NODVANTA_ADMIN_PASSWORD") {
-        bootstrap_admin(&db, &password).await?;
+        if !password.is_empty() {
+            bootstrap_admin(&db, &password).await?;
+        }
     }
     let initialized: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admins")
         .fetch_one(&db)

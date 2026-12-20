@@ -10,6 +10,8 @@ argon2.workspace = true
 axum.workspace = true
 chrono.workspace = true
 hex.workspace = true
+include_dir.workspace = true
+mime_guess.workspace = true
 nodvanta-common = { path = "../common" }
 rand.workspace = true
 serde.workspace = true

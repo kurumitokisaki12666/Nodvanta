@@ -1,0 +1,26 @@
+[Unit]
+Description=Nodvanta monitoring server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nodvanta
+Group=nodvanta
+StateDirectory=nodvanta
+WorkingDirectory=/var/lib/nodvanta
+EnvironmentFile=/etc/nodvanta/server.env
+ExecStart=/usr/local/bin/nodvanta-server
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      NODVANTA_ADMIN_PASSWORD: ${NODVANTA_ADMIN_PASSWORD:-}
+      NODVANTA_BIND: 0.0.0.0:8080
+      NODVANTA_SECURE_COOKIE: ${NODVANTA_SECURE_COOKIE:-true}
+      DATABASE_URL: sqlite:///data/nodvanta.db?mode=rwc
+    volumes:
+      - nodvanta-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  nodvanta-data:

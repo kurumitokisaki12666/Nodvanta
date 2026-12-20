@@ -12,6 +12,7 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Duration, Utc};
+use include_dir::{include_dir, Dir};
 use nodvanta_common::{valid_node_id, NodeMetadata, NodeSnapshot, Telemetry};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ const TOKEN_BUCKET_REFILL_PER_SECOND: f64 = 1.0 / 60.0;
 const REQUEST_BUCKET_CAPACITY: f64 = 120.0;
 const REQUEST_BUCKET_REFILL_PER_SECOND: f64 = 2.0;
 const MAX_RATE_LIMIT_KEYS: usize = 8192;
+static WEB_DIST: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/dist");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -134,12 +136,84 @@ pub fn router(state: AppState) -> Router {
     public
         .merge(authenticated)
         .merge(heartbeat_router)
+        .fallback(serve_web)
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limit_requests,
         ))
         .with_state(state)
+}
+
+async fn serve_web(request: Request<Body>) -> Response {
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let path = request.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let relative = path.trim_start_matches('/');
+    if relative
+        .split('/')
+        .any(|part| part.starts_with('.') || part.contains('%') || part.contains('\\'))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let relative = if relative.is_empty() {
+        "index.html"
+    } else {
+        relative
+    };
+    if relative == "assets" || relative.starts_with("assets/") {
+        return match WEB_DIST.get_file(relative) {
+            Some(_) => serve_embedded_file(request.method(), relative),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+    if WEB_DIST.get_file(relative).is_some() {
+        serve_embedded_file(request.method(), relative)
+    } else if !relative.contains('.') {
+        serve_embedded_file(request.method(), "index.html")
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+fn serve_embedded_file(method: &Method, relative: &str) -> Response {
+    let Some(file) = WEB_DIST.get_file(relative) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = if file.path() == std::path::Path::new("index.html") {
+        "text/html; charset=utf-8".to_owned()
+    } else {
+        mime_guess::from_path(file.path())
+            .first_or_octet_stream()
+            .to_string()
+    };
+    let mut response = if method == Method::HEAD {
+        StatusCode::OK.into_response()
+    } else {
+        file.contents().to_vec().into_response()
+    };
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if relative.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }),
+    );
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
@@ -874,5 +948,120 @@ mod tests {
                 .status();
         }
         assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn serves_embedded_dashboard_and_keeps_unknown_api_paths_out_of_spa_fallback() {
+        let app = test_app().await;
+        let home = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(home.status(), StatusCode::OK);
+        assert!(home.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+        let body = to_bytes(home.into_body(), 16 * 1024).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("Nodvanta"));
+        let missing = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/not-a-route")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn embedded_routes_reject_missing_assets_and_traversal_and_support_head() {
+        let app = test_app().await;
+        for path in [
+            "/api",
+            "/assets/missing.js",
+            "/assets/missing",
+            "/../Cargo.toml",
+            "/%2e%2e/secret",
+            "/.env",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let nested = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard/nodes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested.status(), StatusCode::OK);
+        assert_eq!(nested.headers()[header::CACHE_CONTROL], "no-cache");
+        let head = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(to_bytes(head.into_body(), 16 * 1024)
+            .await
+            .unwrap()
+            .is_empty());
+        let asset = WEB_DIST
+            .get_dir("assets")
+            .unwrap()
+            .files()
+            .find(|file| file.path().extension().is_some_and(|ext| ext == "js"))
+            .unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/{}",
+                        asset.path().to_string_lossy().replace('\\', "/")
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("javascript"));
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let post = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::NOT_FOUND);
     }
 }

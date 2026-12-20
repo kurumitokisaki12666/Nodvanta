@@ -1,6 +1,6 @@
 # Nodvanta
 
-Lightweight server probes and a self-hosted monitoring dashboard. Version **0.0.1** is in early development; it is not production-ready until the remaining P0/P1 phases are delivered.
+Lightweight server probes and a self-hosted monitoring dashboard. Version **0.0.3** is in early development; it is not production-ready until the remaining P0/P1 phases are delivered.
 
 ## Current implementation
 
@@ -10,11 +10,15 @@ Lightweight server probes and a self-hosted monitoring dashboard. Version **0.0.
 - Admin node registration, metadata update/delete and one-time bearer token creation/rotation.
 - Authenticated heartbeat endpoint and current fleet overview.
 
-Historical metrics, alerts, checks, static asset embedding, production install automation and public status pages are not implemented yet.
+The server embeds the built dashboard. Historical metrics, alerts, checks, production install automation and public status pages are not implemented yet. Container/systemd templates and upgrade/backup guidance are available in [中文部署说明](docs/deployment-zh.md); Linux/container runtime verification is still pending.
 
 ## Development setup
 
-Requirements: Rust stable and Node.js 20.19+ or 22.12+.
+Requirements: Rust stable and Node.js 24. Build the embedded dashboard before any server build or workspace tests:
+
+```sh
+(cd web && npm ci && npm run build)
+```
 
 Start the API from the repository root. Set a strong initial password (12+ characters):
 
@@ -31,7 +35,7 @@ npm ci
 npm run dev
 ```
 
-The API binds to `127.0.0.1:8080` by default, uses `nodvanta.db`, and is proxied by Vite. Open the Vite URL and sign in as `admin` using the password above. Register a node in the UI, copy its bearer token (shown once), then start the agent from the repository root:
+The server binds to `127.0.0.1:8080` by default, uses `nodvanta.db`, and serves its embedded dashboard. Open that URL, or the Vite URL for frontend development, and sign in as `admin` using the password above. Register a node in the UI, copy its bearer token (shown once), then start the agent from the repository root:
 
 ```sh
 NODVANTA_SERVER=http://127.0.0.1:8080 \
