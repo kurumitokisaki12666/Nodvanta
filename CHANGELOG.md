@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3 - 2026-12-21
+- Right-Side Node Detail Drawer (`节点详情右侧抽屉浮层`):
+  - Replace full-page node detail navigation in Admin and inline accordion expansion on `/status` with a unified right-side slide-in drawer (`min(680px, 92vw)` on desktop, full-width bottom sheet `90dvh` on mobile `<= 720px`) over a translucent backdrop.
+  - Keep the node list mounted in place so closing the drawer (backdrop click, `ESC`, or sticky Close button) returns immediately to the exact scroll position with zero page reload.
+  - Add fixed drawer header with Prev / Next (`上一台` / `下一台`) adjacent-node navigation, independent scrollable body preserving all telemetry charts, per-node IPv4/IPv6 carrier toggle, Docker/mounts/cost details, and `?node=<id>` URL deep-link sync (auto-opens on load, clears on close).
+  - Animate strictly with `transform` / `opacity` (`240ms`, respects `prefers-reduced-motion`).
+- Version Unification: Align version to `1.0.3` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.2 - 2026-12-21
 - Per-Node Independent IPv4/IPv6 Three-Carrier Toggle (`单节点独立三网协议栈切换`):
   - Add compact inline `v4 | v6` segmented toggle inside each node's three-carrier block on both `/status` and Admin fleet table (`web/src/sanwangPref.ts`), switching only that node's readings and expanded 24h latency/loss charts without full-page re-fetch.

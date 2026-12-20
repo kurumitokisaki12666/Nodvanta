@@ -183,39 +183,53 @@
   font-size: 13px;
   transition: opacity 180ms var(--ease-out), color 180ms var(--ease-out);
 }
-.sw-seg {
+.node-line .carriers .sw-seg {
   grid-column: 1 / -1;
   justify-self: center;
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface-subtle);
   overflow: hidden;
   line-height: 1;
+  width: auto;
 }
-.sw-seg button {
+.node-line .carriers .sw-seg button {
   all: unset;
   box-sizing: border-box;
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
   font: 600 10px var(--font-mono);
   color: var(--text-muted);
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
 }
-.sw-seg button:hover:not(:disabled) {
+.node-line .carriers .sw-seg button + button {
+  border-left: 1px solid var(--border);
+}
+.node-line .carriers .sw-seg button:hover:not(:disabled) {
   color: var(--text-primary);
 }
-.sw-seg button.active {
+.node-line .carriers .sw-seg button.active {
   background: var(--accent-muted);
   color: var(--accent);
 }
-.sw-seg button:disabled {
+.node-line .carriers .sw-seg button:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
+.node-line .expiry b,
+.node-line .expiry small {
+  white-space: nowrap;
+}
 .status-search {
-  max-width: 240px;
+  width: 170px;
+  max-width: 100%;
   padding: 4px 8px;
   font-size: 12px;
 }

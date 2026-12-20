@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {applyTheme,builtins,packs,loadThemes} from "./themes"
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
@@ -354,9 +354,41 @@ const nodeIpStackLabel = (node: Node) => {
   return ''
 }
 
+function syncAdminNodeQuery(id: string | null) {
+  const url = new URL(window.location.href)
+  if (id) url.searchParams.set('node', id)
+  else url.searchParams.delete('node')
+  window.history.replaceState({}, '', url.toString())
+}
+
+const selectedNodeIndex = computed(() =>
+  selectedNodeId.value ? filteredNodes.value.findIndex(n => n.id === selectedNodeId.value) : -1,
+)
+
 async function openNodeDetail(node: Node) {
   selectedNodeId.value = node.id
+  syncAdminNodeQuery(node.id)
   await loadNodeMetrics()
+}
+
+function closeNodeDetail() {
+  selectedNodeId.value = null
+  syncAdminNodeQuery(null)
+}
+
+function stepAdminNode(delta: -1 | 1) {
+  const list = filteredNodes.value
+  if (!list.length) return
+  const idx = selectedNodeIndex.value
+  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length
+  const target = list[nextIdx]
+  if (target) void openNodeDetail(target)
+}
+
+function onAdminKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && selectedNodeId.value && !creating.value && !createdToken.value) {
+    closeNodeDetail()
+  }
 }
 
 const sanwangSeries = ref<SanwangSeries | null>(null)
@@ -652,6 +684,15 @@ async function refresh() {
       await loadSecurityData()
     } else if (tab.value === 'nodes' && selectedNodeId.value) {
       await loadNodeMetrics()
+    } else if (tab.value === 'nodes' && !selectedNodeId.value) {
+      const deepId = new URLSearchParams(window.location.search).get('node')
+      if (deepId) {
+        const match = nodes.value.find(n => n.id === deepId)
+        if (match) {
+          selectedNodeId.value = match.id
+          await loadNodeMetrics()
+        }
+      }
     }
     error.value = ''
   } catch (e) {
@@ -677,7 +718,7 @@ async function loadSecurityData() {
 function switchTab(next: Tab) {
   tab.value = next
   if (next !== 'nodes') {
-    selectedNodeId.value = null
+    closeNodeDetail()
   }
   error.value = ''
   statusMsg.value = ''
@@ -1027,12 +1068,17 @@ onMounted(() => {
     return
   }
   void loadSession()
+  window.addEventListener('keydown', onAdminKeydown)
   window.setInterval(() => {
     now.value = Date.now()
   }, 1000)
   window.setInterval(() => {
     void refresh()
   }, 15_000)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onAdminKeydown)
 })
 </script>
 
@@ -1101,231 +1147,8 @@ onMounted(() => {
 
       <!-- NODES TAB -->
       <template v-if="tab === 'nodes'">
-        <!-- NODE DETAIL VIEW -->
-        <template v-if="selectedNode">
-          <div class="page-head">
-            <div>
-              <button type="button" class="text-button back-btn" @click="selectedNodeId = null">{{ t('backToFleet') }}</button>
-              <div class="eyebrow">{{ t('nodeTelemetryEyebrow', { id: selectedNode.id }) }}</div>
-              <h1>{{ selectedNode.metadata.name || selectedNode.telemetry?.hostname || selectedNode.id }}</h1>
-              <p>
-                {{ selectedNode.telemetry?.os_name || t('noTelemetryYet') }}
-                <template v-if="selectedNode.telemetry?.kernel_version"> · {{ t('kernelLabel', { ver: selectedNode.telemetry.kernel_version }) }}</template>
-                <template v-if="selectedNode.telemetry?.arch"> ({{ selectedNode.telemetry.arch }})</template>
-                <template v-if="selectedNode.telemetry?.agent_version"> · {{ t('agentLabel', { ver: selectedNode.telemetry.agent_version }) }}</template>
-              </p>
-            </div>
-            <div class="range-bar">
-              <button
-                v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)"
-                :key="r"
-                type="button"
-                class="nav-pill"
-                :class="{ active: metricRange === r }"
-                @click="setMetricRange(r)"
-              >
-                {{ r }}
-              </button>
-              <button type="button" class="refresh" :title="t('refresh')" @click="refresh">↻</button>
-            </div>
-          </div>
-
-          <div class="detail-meta-grid">
-            <article class="stat-card">
-              <span>{{ t('cardStatusUptime') }}</span>
-              <strong :class="online(selectedNode) ? 'green' : ''">{{ nodeStatusLabel(selectedNode) }}</strong>
-              <small>
-                {{ selectedNode.telemetry ? formatDuration(lang, selectedNode.telemetry.uptime_seconds) : '—' }}
-                · {{ age(selectedNode.last_seen) }}
-              </small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('cardLoadProcesses') }}</span>
-              <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : t('unknown') }}</strong>
-              <small>
-                {{ t('processesCount', { n: selectedNode.telemetry?.process_count ?? '—' }) }} ·
-                {{ t('tempLabel', { val: selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : t('unknown') }) }}
-              </small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('cardNetworkIp') }}</span>
-              <strong>{{ selectedNode.telemetry ? `↓ ${rate(selectedNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
-              <small>
-                ↑ {{ selectedNode.telemetry ? rate(selectedNode.telemetry.network_tx_bps ?? 0) : '—' }} ·
-                IPv4: {{ selectedNode.telemetry?.ipv4 || t('unknown') }}
-                <template v-if="selectedNode.telemetry?.ipv6"> · IPv6: {{ selectedNode.telemetry.ipv6 }}</template>
-              </small>
-            </article>
-            <article class="stat-card">
-              <span>{{ t('cardTrafficSwap') }}</span>
-              <strong>
-                {{ bytes(effectiveUsedBytes(selectedNode)) }}
-                <small v-if="calibrationOffsetBytes(selectedNode) > 0" class="muted"> · {{ t('calibrationBadge') }}</small>
-              </strong>
-              <small>
-                <template v-if="selectedNode.metadata.traffic_quota_bytes">
-                  {{ t('quotaLabel', { total: bytes(selectedNode.metadata.traffic_quota_bytes), pct: trafficPercent(selectedNode)?.toFixed(1) ?? '0' }) }}
-                </template>
-                <template v-else>{{ t('noQuotaConfigured') }}</template>
-                · {{ t('swapLabel', { val: selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }) }}
-              </small>
-            </article>
-          </div>
-
-          <div v-if="nodeValuation(selectedNode)" class="summary-strip">
-            <span class="summary-item">
-              {{ t('cycleTotalLabel', { val: fmtMoney(nodeValuation(selectedNode)!.price, nodeValuation(selectedNode)!.currency) }) }}
-            </span>
-            <template v-if="nodeValuation(selectedNode)!.dailyCost != null">
-              <span class="summary-sep">·</span>
-              <span class="summary-item">
-                {{ t('dailyCostLabel', { val: fmtMoney(nodeValuation(selectedNode)!.dailyCost!, nodeValuation(selectedNode)!.currency) }) }}
-              </span>
-            </template>
-            <template v-if="nodeValuation(selectedNode)!.remainingValue != null">
-              <span class="summary-sep">·</span>
-              <span class="summary-item">
-                {{ t('remainingValueShort', { val: fmtMoney(nodeValuation(selectedNode)!.remainingValue!, nodeValuation(selectedNode)!.currency) }) }}
-              </span>
-            </template>
-            <template v-if="selectedNode.telemetry?.cpu_cores?.length && nodeValuation(selectedNode)!.monthlyCost > 0">
-              <span class="summary-sep">·</span>
-              <span class="summary-item">
-                {{ t('unitCostCpu', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / selectedNode.telemetry.cpu_cores.length, nodeValuation(selectedNode)!.currency) }) }}
-              </span>
-            </template>
-            <template v-if="selectedNode.telemetry?.memory_total_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
-              <span class="summary-sep">·</span>
-              <span class="summary-item">
-                {{ t('unitCostRam', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.telemetry.memory_total_bytes / 1024 ** 3), nodeValuation(selectedNode)!.currency) }) }}
-              </span>
-            </template>
-            <template v-if="selectedNode.metadata.traffic_quota_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
-              <span class="summary-sep">·</span>
-              <span class="summary-item">
-                {{ t('unitCostQuota', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.metadata.traffic_quota_bytes / 1024 ** 4), nodeValuation(selectedNode)!.currency) }) }}
-              </span>
-            </template>
-          </div>
-
-          <p v-if="selectedNode.telemetry?.sanwang?.available === false" class="notice">
-            {{
-              t('sanwangUnavailable', {
-                mode: (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase(),
-                reason: selectedNode.telemetry.sanwang.error || t('sanwangMissingCap'),
-              })
-            }}
-          </p>
-
-          <section class="charts-grid">
-            <MetricChart :title="t('chartCpuTitle')" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
-            <MetricChart :title="t('chartMemTitle')" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
-            <MetricChart :title="t('chartNetTitle')" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
-            <MetricChart :title="t('chartDiskIoTitle', { range: metricRange })" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
-            <MetricChart :title="t('chartDiskTitle')" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
-            <MetricChart
-              v-if="sanwangChart.timestamps.length"
-              :title="t('chartSanwangLatencyTitle')"
-              :timestamps="sanwangChart.timestamps"
-              :series="sanwangChart.latency"
-              :format-value="fmtMs"
-            />
-            <MetricChart
-              v-if="sanwangChart.timestamps.length"
-              :title="t('chartSanwangLossTitle')"
-              :timestamps="sanwangChart.timestamps"
-              :series="sanwangChart.loss"
-              :fixed-max="100"
-              :format-value="fmtLossPct"
-            />
-          </section>
-
-          <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
-            <div class="eyebrow">{{ t('perCoreEyebrow') }}</div>
-            <h2>{{ t('cpuCoresHeading') }} <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
-            <div class="cores-grid">
-              <div v-for="(val, idx) in selectedNode.telemetry.cpu_cores" :key="idx" class="core-item">
-                <span>C{{ idx }}</span>
-                <div class="bar-track"><div class="bar-fill" :style="{ width: `${Math.min(100, val)}%` }"></div></div>
-                <b>{{ val.toFixed(0) }}%</b>
-              </div>
-            </div>
-          </section>
-
-          <section v-if="selectedNode.telemetry?.disks?.length" class="panel">
-            <div class="panel-head">
-              <div>
-                <div class="eyebrow">{{ t('storageMountsEyebrow') }}</div>
-                <h2>{{ t('mountpointsHeading') }} <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
-              </div>
-              <small class="hint">
-                {{
-                  t('diskIoSummary', {
-                    read: rate(selectedNode.telemetry.disk_read_bps ?? 0),
-                    write: rate(selectedNode.telemetry.disk_write_bps ?? 0),
-                  })
-                }}
-              </small>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{{ t('colMount') }}</th>
-                    <th>{{ t('colDevice') }}</th>
-                    <th>{{ t('colFs') }}</th>
-                    <th>{{ t('colUsedTotal') }}</th>
-                    <th>{{ t('colUsage') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="d in selectedNode.telemetry.disks" :key="d.mount_point">
-                    <td>{{ d.mount_point }}</td>
-                    <td>{{ d.device || '—' }}</td>
-                    <td>{{ d.fs_type || '—' }}</td>
-                    <td>{{ bytes(d.used_bytes) }} / {{ bytes(d.total_bytes) }}</td>
-                    <td>{{ d.total_bytes ? `${((d.used_bytes / d.total_bytes) * 100).toFixed(1)}%` : '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section v-if="selectedNode.telemetry?.containers?.length" class="panel">
-            <div class="panel-head">
-              <div>
-                <div class="eyebrow">{{ t('dockerEyebrow') }}</div>
-                <h2>{{ t('containersHeading') }} <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table class="containers">
-                <thead>
-                  <tr>
-                    <th>{{ t('colName') }}</th>
-                    <th>{{ t('colStatus') }}</th>
-                    <th>{{ t('colCpu') }}</th>
-                    <th>{{ t('colMemory') }}</th>
-                    <th>{{ t('colId') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
-                    <td>{{ c.name }}</td>
-                    <td>{{ translateStatus(lang, c.status) }}</td>
-                    <td>{{ c.cpu_percent.toFixed(1) }}%</td>
-                    <td>{{ c.mem_usage }}</td>
-                    <td><code>{{ c.id }}</code></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </template>
-
-        <!-- FLEET LIST VIEW -->
-        <template v-else>
-          <div class="page-head">
+        <!-- FLEET LIST VIEW (stays mounted behind drawer so scroll position is preserved) -->
+        <div class="page-head">
             <div>
               <h1>{{ t('nodes') }}</h1>
               <p>{{ t('overviewDesc') }}</p>
@@ -1579,7 +1402,281 @@ onMounted(() => {
               </table>
             </div>
           </section>
-        </template>
+
+        <!-- RIGHT-SIDE NODE DETAIL DRAWER -->
+        <Transition name="drawer">
+          <div v-if="selectedNode" class="drawer-backdrop" @click.self="closeNodeDetail">
+            <aside class="drawer-panel" role="dialog" aria-modal="true" :aria-label="selectedNode.metadata.name || selectedNode.id">
+              <header class="drawer-head">
+                <div class="drawer-head-top">
+                  <div class="drawer-head-title">
+                    <div class="eyebrow">{{ t('nodeTelemetryEyebrow', { id: selectedNode.id }) }}</div>
+                    <h2>{{ selectedNode.metadata.name || selectedNode.telemetry?.hostname || selectedNode.id }}</h2>
+                    <p>
+                      {{ selectedNode.telemetry?.os_name || t('noTelemetryYet') }}
+                      <template v-if="selectedNode.telemetry?.kernel_version"> · {{ t('kernelLabel', { ver: selectedNode.telemetry.kernel_version }) }}</template>
+                      <template v-if="selectedNode.telemetry?.arch"> ({{ selectedNode.telemetry.arch }})</template>
+                      <template v-if="selectedNode.telemetry?.agent_version"> · {{ t('agentLabel', { ver: selectedNode.telemetry.agent_version }) }}</template>
+                    </p>
+                  </div>
+                  <div class="drawer-nav">
+                    <button
+                      type="button"
+                      class="mini"
+                      :disabled="filteredNodes.length < 2"
+                      @click="stepAdminNode(-1)"
+                    >
+                      ‹ {{ t('drawerPrevNode') }}
+                    </button>
+                    <span v-if="selectedNodeIndex >= 0" class="drawer-idx">
+                      {{ t('drawerIndexLabel', { cur: selectedNodeIndex + 1, total: filteredNodes.length }) }}
+                    </span>
+                    <button
+                      type="button"
+                      class="mini"
+                      :disabled="filteredNodes.length < 2"
+                      @click="stepAdminNode(1)"
+                    >
+                      {{ t('drawerNextNode') }} ›
+                    </button>
+                    <button type="button" class="drawer-close-btn" :aria-label="t('close')" @click="closeNodeDetail">
+                      × {{ t('drawerCloseBtn') }}
+                    </button>
+                  </div>
+                </div>
+                <div class="drawer-head-controls">
+                  <div class="range-bar">
+                    <button
+                      v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)"
+                      :key="r"
+                      type="button"
+                      class="nav-pill"
+                      :class="{ active: metricRange === r }"
+                      @click="setMetricRange(r)"
+                    >
+                      {{ r }}
+                    </button>
+                  </div>
+                  <div class="drawer-nav">
+                    <span v-if="selectedNode.telemetry?.sanwang" class="sw-seg-inline" role="group">
+                      <button
+                        type="button"
+                        :class="{ active: nodeSwVer(selectedNode) === 'v4' }"
+                        @click="switchNodeSwVer(selectedNode, 'v4')"
+                      >
+                        {{ t('swShortV4') }}
+                      </button>
+                      <button
+                        type="button"
+                        :class="{ active: nodeSwVer(selectedNode) === 'v6' }"
+                        :disabled="!nodeHasSanwangV6(selectedNode)"
+                        :title="nodeHasSanwangV6(selectedNode) ? t('labelIpv6') : t('swNoIpv6Tip')"
+                        @click="switchNodeSwVer(selectedNode, 'v6')"
+                      >
+                        {{ t('swShortV6') }}
+                      </button>
+                    </span>
+                    <button type="button" class="mini" :title="t('refresh')" @click="loadNodeMetrics">↻</button>
+                  </div>
+                </div>
+              </header>
+
+              <div class="drawer-body">
+                <div class="detail-meta-grid">
+                  <article class="stat-card">
+                    <span>{{ t('cardStatusUptime') }}</span>
+                    <strong :class="online(selectedNode) ? 'green' : ''">{{ nodeStatusLabel(selectedNode) }}</strong>
+                    <small>
+                      {{ selectedNode.telemetry ? formatDuration(lang, selectedNode.telemetry.uptime_seconds) : '—' }}
+                      · {{ age(selectedNode.last_seen) }}
+                    </small>
+                  </article>
+                  <article class="stat-card">
+                    <span>{{ t('cardLoadProcesses') }}</span>
+                    <strong>{{ selectedNode.telemetry?.load_avg ? selectedNode.telemetry.load_avg.map(v => v.toFixed(2)).join(' / ') : t('unknown') }}</strong>
+                    <small>
+                      {{ t('processesCount', { n: selectedNode.telemetry?.process_count ?? '—' }) }} ·
+                      {{ t('tempLabel', { val: selectedNode.telemetry?.temperature_celsius != null ? `${selectedNode.telemetry.temperature_celsius.toFixed(1)} °C` : t('unknown') }) }}
+                    </small>
+                  </article>
+                  <article class="stat-card">
+                    <span>{{ t('cardNetworkIp') }}</span>
+                    <strong>{{ selectedNode.telemetry ? `↓ ${rate(selectedNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</strong>
+                    <small>
+                      ↑ {{ selectedNode.telemetry ? rate(selectedNode.telemetry.network_tx_bps ?? 0) : '—' }} ·
+                      IPv4: {{ selectedNode.telemetry?.ipv4 || t('unknown') }}
+                      <template v-if="selectedNode.telemetry?.ipv6"> · IPv6: {{ selectedNode.telemetry.ipv6 }}</template>
+                    </small>
+                  </article>
+                  <article class="stat-card">
+                    <span>{{ t('cardTrafficSwap') }}</span>
+                    <strong>
+                      {{ bytes(effectiveUsedBytes(selectedNode)) }}
+                      <small v-if="calibrationOffsetBytes(selectedNode) > 0" class="muted"> · {{ t('calibrationBadge') }}</small>
+                    </strong>
+                    <small>
+                      <template v-if="selectedNode.metadata.traffic_quota_bytes">
+                        {{ t('quotaLabel', { total: bytes(selectedNode.metadata.traffic_quota_bytes), pct: trafficPercent(selectedNode)?.toFixed(1) ?? '0' }) }}
+                      </template>
+                      <template v-else>{{ t('noQuotaConfigured') }}</template>
+                      · {{ t('swapLabel', { val: selectedNode.telemetry?.swap_total_bytes ? `${bytes(selectedNode.telemetry.swap_used_bytes ?? 0)} / ${bytes(selectedNode.telemetry.swap_total_bytes)}` : '0 B' }) }}
+                    </small>
+                  </article>
+                </div>
+
+                <div v-if="nodeValuation(selectedNode)" class="summary-strip">
+                  <span class="summary-item">
+                    {{ t('cycleTotalLabel', { val: fmtMoney(nodeValuation(selectedNode)!.price, nodeValuation(selectedNode)!.currency) }) }}
+                  </span>
+                  <template v-if="nodeValuation(selectedNode)!.dailyCost != null">
+                    <span class="summary-sep">·</span>
+                    <span class="summary-item">
+                      {{ t('dailyCostLabel', { val: fmtMoney(nodeValuation(selectedNode)!.dailyCost!, nodeValuation(selectedNode)!.currency) }) }}
+                    </span>
+                  </template>
+                  <template v-if="nodeValuation(selectedNode)!.remainingValue != null">
+                    <span class="summary-sep">·</span>
+                    <span class="summary-item">
+                      {{ t('remainingValueShort', { val: fmtMoney(nodeValuation(selectedNode)!.remainingValue!, nodeValuation(selectedNode)!.currency) }) }}
+                    </span>
+                  </template>
+                  <template v-if="selectedNode.telemetry?.cpu_cores?.length && nodeValuation(selectedNode)!.monthlyCost > 0">
+                    <span class="summary-sep">·</span>
+                    <span class="summary-item">
+                      {{ t('unitCostCpu', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / selectedNode.telemetry.cpu_cores.length, nodeValuation(selectedNode)!.currency) }) }}
+                    </span>
+                  </template>
+                  <template v-if="selectedNode.telemetry?.memory_total_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
+                    <span class="summary-sep">·</span>
+                    <span class="summary-item">
+                      {{ t('unitCostRam', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.telemetry.memory_total_bytes / 1024 ** 3), nodeValuation(selectedNode)!.currency) }) }}
+                    </span>
+                  </template>
+                  <template v-if="selectedNode.metadata.traffic_quota_bytes && nodeValuation(selectedNode)!.monthlyCost > 0">
+                    <span class="summary-sep">·</span>
+                    <span class="summary-item">
+                      {{ t('unitCostQuota', { val: fmtMoney(nodeValuation(selectedNode)!.monthlyCost / (selectedNode.metadata.traffic_quota_bytes / 1024 ** 4), nodeValuation(selectedNode)!.currency) }) }}
+                    </span>
+                  </template>
+                </div>
+
+                <p v-if="selectedNode.telemetry?.sanwang?.available === false && !selectedNode.telemetry?.sanwang?.v6_available" class="notice">
+                  {{
+                    t('sanwangUnavailable', {
+                      mode: (selectedNode.telemetry.sanwang.mode || 'icmp').toUpperCase(),
+                      reason: selectedNode.telemetry.sanwang.error || t('sanwangMissingCap'),
+                    })
+                  }}
+                </p>
+
+                <section class="charts-grid">
+                  <MetricChart :title="t('chartCpuTitle')" :timestamps="chartTimestamps" :series="cpuChartSeries" :fixed-max="100" :format-value="pct" />
+                  <MetricChart :title="t('chartMemTitle')" :timestamps="chartTimestamps" :series="memChartSeries" :fixed-max="100" :format-value="pct" />
+                  <MetricChart :title="t('chartNetTitle')" :timestamps="chartTimestamps" :series="netChartSeries" :format-value="rate" />
+                  <MetricChart :title="t('chartDiskIoTitle', { range: metricRange })" :timestamps="chartTimestamps" :series="ioSeries" :format-value="rate" />
+                  <MetricChart :title="t('chartDiskTitle')" :timestamps="chartTimestamps" :series="diskChartSeries" :fixed-max="100" :format-value="pct" />
+                  <MetricChart
+                    v-if="sanwangChart.timestamps.length"
+                    :title="t('chartSanwangLatencyTitle')"
+                    :timestamps="sanwangChart.timestamps"
+                    :series="sanwangChart.latency"
+                    :format-value="fmtMs"
+                  />
+                  <MetricChart
+                    v-if="sanwangChart.timestamps.length"
+                    :title="t('chartSanwangLossTitle')"
+                    :timestamps="sanwangChart.timestamps"
+                    :series="sanwangChart.loss"
+                    :fixed-max="100"
+                    :format-value="fmtLossPct"
+                  />
+                </section>
+
+                <section v-if="selectedNode.telemetry?.cpu_cores?.length" class="panel panel-body">
+                  <div class="eyebrow">{{ t('perCoreEyebrow') }}</div>
+                  <h2>{{ t('cpuCoresHeading') }} <span>{{ selectedNode.telemetry.cpu_cores.length }}</span></h2>
+                  <div class="cores-grid">
+                    <div v-for="(val, idx) in selectedNode.telemetry.cpu_cores" :key="idx" class="core-item">
+                      <span>C{{ idx }}</span>
+                      <div class="bar-track"><div class="bar-fill" :style="{ width: `${Math.min(100, val)}%` }"></div></div>
+                      <b>{{ val.toFixed(0) }}%</b>
+                    </div>
+                  </div>
+                </section>
+
+                <section v-if="selectedNode.telemetry?.disks?.length" class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <div class="eyebrow">{{ t('storageMountsEyebrow') }}</div>
+                      <h2>{{ t('mountpointsHeading') }} <span>{{ selectedNode.telemetry.disks.length }}</span></h2>
+                    </div>
+                    <small class="hint">
+                      {{
+                        t('diskIoSummary', {
+                          read: rate(selectedNode.telemetry.disk_read_bps ?? 0),
+                          write: rate(selectedNode.telemetry.disk_write_bps ?? 0),
+                        })
+                      }}
+                    </small>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{{ t('colMount') }}</th>
+                          <th>{{ t('colDevice') }}</th>
+                          <th>{{ t('colFs') }}</th>
+                          <th>{{ t('colUsedTotal') }}</th>
+                          <th>{{ t('colUsage') }}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="d in selectedNode.telemetry.disks" :key="d.mount_point">
+                          <td>{{ d.mount_point }}</td>
+                          <td>{{ d.device || '—' }}</td>
+                          <td>{{ d.fs_type || '—' }}</td>
+                          <td>{{ bytes(d.used_bytes) }} / {{ bytes(d.total_bytes) }}</td>
+                          <td>{{ d.total_bytes ? `${((d.used_bytes / d.total_bytes) * 100).toFixed(1)}%` : '—' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section v-if="selectedNode.telemetry?.containers?.length" class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <div class="eyebrow">{{ t('dockerEyebrow') }}</div>
+                      <h2>{{ t('containersHeading') }} <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
+                    </div>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="containers">
+                      <thead>
+                        <tr>
+                          <th>{{ t('colName') }}</th>
+                          <th>{{ t('colStatus') }}</th>
+                          <th>{{ t('colCpu') }}</th>
+                          <th>{{ t('colMemory') }}</th>
+                          <th>{{ t('colId') }}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
+                          <td>{{ c.name }}</td>
+                          <td>{{ translateStatus(lang, c.status) }}</td>
+                          <td>{{ c.cpu_percent.toFixed(1) }}%</td>
+                          <td>{{ c.mem_usage }}</td>
+                          <td><code>{{ c.id }}</code></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
+            </aside>
+          </div>
+        </Transition>
       </template>
 
       <!-- LEDGER TAB -->
