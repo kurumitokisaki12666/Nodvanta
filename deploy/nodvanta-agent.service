@@ -1,0 +1,23 @@
+[Unit]
+Description=Nodvanta host telemetry agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nodvanta
+Group=nodvanta
+EnvironmentFile=/etc/nodvanta/agent.env
+ExecStart=/usr/local/bin/nodvanta-agent
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target
