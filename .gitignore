@@ -1,0 +1,7 @@
+/target/
+/nodvanta.db
+/nodvanta.db-shm
+/nodvanta.db-wal
+/web/node_modules/
+/web/dist/
+/web/*.tsbuildinfo
