@@ -238,18 +238,28 @@ onMounted(() => {
   <p v-if="err" class="notice">{{ err }}</p>
   <p v-if="msg" class="notice ok">{{ msg }}</p>
 
-  <!-- STATUS PAGE & SSRF SETTINGS -->
+  <!-- STATUS PAGE, PRIVACY & SSRF SETTINGS -->
   <section class="panel panel-body">
-    <div class="eyebrow">GLOBAL POLICIES</div>
-    <h2>Public status page &amp; SSRF guard</h2>
+    <div class="eyebrow">GLOBAL POLICIES · PRIVACY</div>
+    <h2>公开状态页、隐私边界与 SSRF 策略</h2>
+    <p class="hint">公开接口始终严格屏蔽 IP、hostname、备注与令牌，下方仅控制公开节点的附加元数据展示。</p>
     <div class="policy-row">
       <button class="nav-pill" :class="{ active: settings.public_status_enabled !== 'false' }" @click="toggleSetting('public_status_enabled', true)">
-        Public Status Page (/status): {{ settings.public_status_enabled !== 'false' ? 'ENABLED' : 'DISABLED' }}
+        公开状态页 (/status): {{ settings.public_status_enabled !== 'false' ? '已开启' : '已关闭' }}
+      </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_os !== 'false' }" @click="toggleSetting('public_show_os', true)">
+        公开系统/架构: {{ settings.public_show_os !== 'false' ? '显示' : '隐藏' }}
+      </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_provider !== 'false' }" @click="toggleSetting('public_show_provider', true)">
+        公开服务商: {{ settings.public_show_provider !== 'false' ? '显示' : '隐藏' }}
+      </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_expiry !== 'false' }" @click="toggleSetting('public_show_expiry', true)">
+        公开到期日: {{ settings.public_show_expiry !== 'false' ? '显示' : '隐藏' }}
       </button>
       <button class="nav-pill" :class="{ active: settings.allow_private_checks === 'true' }" @click="toggleSetting('allow_private_checks', false)">
-        Allow Private/Loopback Targets (SSRF Override): {{ settings.allow_private_checks === 'true' ? 'ALLOWED' : 'BLOCKED (DEFAULT)' }}
+        允许内网检测 (SSRF 放行): {{ settings.allow_private_checks === 'true' ? '已放行' : '默认拦截' }}
       </button>
-      <a class="nav-pill" href="/status" target="_blank" rel="noopener">Open /status ↗</a>
+      <a class="nav-pill" href="/status" target="_blank" rel="noopener">打开 /status ↗</a>
     </div>
   </section>
 

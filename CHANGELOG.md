@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-20
+- Status Page & API: Expand `/api/v1/public/status` (additive, backward-compatible) with `load_avg`, `uptime_seconds`, `network_rx_bps`, `network_tx_bps`, `mem_used/total`, `disk_used/total`, `monthly_traffic`, `expires_on`/`days_until_expiry`, `provider`, `os_name`, `arch`, `last_seen_seconds_ago`, 1h downsampled `sparkline`, top `summary`, and service check segmented `history_bars`.
+- Privacy & Rate Limiting: Add rate-limited `/api/v1/public/nodes/{id}/sparkline` (returns 404 for non-public nodes), admin privacy toggles (`public_show_os`, `public_show_provider`, `public_show_expiry`), and strict stripping of IP, hostname, notes, and tokens from all public endpoints.
+- UI Redesign: Split minified `style.css` into modular `styles/tokens.css`, `styles/base.css`, and `styles/status.css`; make frosted dark glassmorphism (`glass`) the default theme alongside `dark` and `light`; default the entire UI (including `/status` and login) to Simplified Chinese with English switch; redesign `/status` into a mobile-first 1–4 column card grid with progress bars, sparklines, breathing status dots, expiry highlights (<7 days), and Uptime Kuma-style check bars (hidden when empty); add inline progress bars and load avg to the admin fleet table.
+- Disk Accounting Fix: On Unix/Linux, compute disk `total` and `used` via `statvfs` (`(f_blocks - f_bfree) * f_frsize`) to match `df`, canonicalize `/dev/*` symlinks, and exclude `/boot`, `/boot/*`, `/snap/*`, `/dev/loop*`, `fuse.*`, and container overlay/pseudo mounts.
+- Docs & Release: Update `README.md` and `docs/deployment-zh.md` to `0.6.0`, add clean-container `install-agent.sh` verification in `release.yml`, and publish tag `v0.6.0`.
+
 ## 0.5.0 - 2026-12-20
 - P2: Add optional read-only Docker container statistics in agent (`NODVANTA_ENABLE_DOCKER_STATS=true`) and node detail UI.
 - P2: Add route trace runner (`mtr`/`traceroute` without shell interpolation; reports clearly when unavailable without fabricating output) with persisted trace history (`0007_p2_extensions.sql`).

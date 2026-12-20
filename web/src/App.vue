@@ -136,7 +136,7 @@ const emptyMeta = (): Meta => ({
 const tab = ref<Tab>('nodes')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
 const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
-const theme = ref<string>(localStorage.getItem('nodvanta_theme') || 'dark')
+const theme = ref<string>(localStorage.getItem('nodvanta_theme') || 'glass')
 const t = (key: string) => translate(lang.value, key)
 
 function toggleLang() {
@@ -151,8 +151,16 @@ function setTheme(next: string) {
 }
 
 function toggleTheme() {
-  setTheme(theme.value === 'dark' ? 'light' : theme.value === 'light' ? 'glass' : 'dark')
+  setTheme(theme.value === 'glass' ? 'dark' : theme.value === 'dark' ? 'light' : 'glass')
 }
+
+const themeButtonLabel = computed(() => {
+  if (theme.value === 'glass') return lang.value === 'zh' ? '毛玻璃' : 'Glass'
+  if (theme.value === 'dark') return lang.value === 'zh' ? '深色' : 'Dark'
+  return lang.value === 'zh' ? '浅色' : 'Light'
+})
+
+const barClass = (pctVal: number) => (pctVal >= 90 ? 'danger' : pctVal >= 75 ? 'warn' : '')
 
 function applyCustomTheme(vars: Record<string, string>) {
   for (const [k, v] of Object.entries(vars)) {
@@ -270,11 +278,8 @@ function setMetricRange(range: TimeRange) {
 const online = (node: Node) =>
   node.status ? node.status === 'online' : !!node.last_seen && now.value - Date.parse(node.last_seen) < 90_000
 const nodeStatusLabel = (node: Node) => {
-  if (node.status === 'online') return 'Online'
-  if (node.status === 'suspected') return 'Suspected'
-  if (node.status === 'offline') return 'Offline'
-  if (node.status === 'pending') return 'Pending'
-  return online(node) ? 'Online' : node.last_seen ? 'Offline' : 'Pending'
+  const s = node.status || (online(node) ? 'online' : node.last_seen ? 'offline' : 'pending')
+  return t(s)
 }
 const onlineCount = computed(() => nodes.value.filter(online).length)
 
@@ -702,21 +707,28 @@ onMounted(() => {
 </script>
 
 <template>
-  <PublicStatusView v-if="isPublicStatusRoute" />
+  <PublicStatusView
+    v-if="isPublicStatusRoute"
+    :lang="lang"
+    :theme="theme"
+    @toggle-lang="toggleLang"
+    @toggle-theme="toggleTheme"
+  />
 
   <main v-else-if="!loggedIn" class="auth-page">
     <form class="auth-card" @submit.prevent="login">
       <div class="brand-mark">N</div>
-      <p class="eyebrow">NODVANTA · ADMIN</p>
-      <h1>Sign in</h1>
-      <p class="hint">Sign in to manage your server probes.</p>
-      <label>Username<input v-model="loginForm.username" autocomplete="username" required /></label>
-      <label>Password<input v-model="loginForm.password" type="password" autocomplete="current-password" required minlength="12" /></label>
+      <p class="eyebrow">NODVANTA · {{ lang === 'zh' ? '管理员登录' : 'ADMIN' }}</p>
+      <h1>{{ t('signIn') }}</h1>
+      <p class="hint">{{ lang === 'zh' ? '登录以管理服务器探针、检测任务与告警规则。' : 'Sign in to manage your server probes.' }}</p>
+      <label>{{ lang === 'zh' ? '用户名' : 'Username' }}<input v-model="loginForm.username" autocomplete="username" required /></label>
+      <label>{{ lang === 'zh' ? '密码' : 'Password' }}<input v-model="loginForm.password" type="password" autocomplete="current-password" required minlength="12" /></label>
       <p v-if="error" class="error">{{ error }}</p>
-      <button class="primary" :disabled="loading">{{ loading ? 'Loading…' : 'Sign in' }}</button>
+      <button class="primary" :disabled="loading">{{ loading ? (lang === 'zh' ? '加载中…' : 'Loading…') : t('signIn') }}</button>
       <p class="hint recovery-note">
-        Password recovery is CLI-only on the server host: set <code>NODVANTA_ADMIN_PASSWORD</code> and run
-        <code>nodvanta-server --reset-admin-password</code>.
+        {{ lang === 'zh'
+          ? '密码找回仅支持服务端宿主机 CLI 重置：设置 NODVANTA_ADMIN_PASSWORD 后运行 nodvanta-server --reset-admin-password。'
+          : 'Password recovery is CLI-only on the server host: set NODVANTA_ADMIN_PASSWORD and run nodvanta-server --reset-admin-password.' }}
       </p>
     </form>
   </main>
@@ -747,7 +759,7 @@ onMounted(() => {
           <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">{{ t('security') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
           <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
-          <button type="button" class="text-button" @click="toggleTheme">{{ theme === 'dark' ? t('light') : t('dark') }}</button>
+          <button type="button" class="text-button" @click="toggleTheme">{{ themeButtonLabel }}</button>
           <button type="button" class="text-button" @click="toggleLang">{{ lang === 'zh' ? 'EN' : '中文' }}</button>
           <button type="button" class="text-button" @click="logout">{{ t('signOut') }}</button>
         </div>
@@ -1001,15 +1013,16 @@ onMounted(() => {
               <table>
                 <thead>
                   <tr>
-                    <th>NODE</th>
-                    <th>STATUS</th>
+                    <th>{{ lang === 'zh' ? '节点' : 'NODE' }}</th>
+                    <th>{{ lang === 'zh' ? '状态' : 'STATUS' }}</th>
                     <th>CPU</th>
-                    <th>MEMORY</th>
-                    <th>STORAGE</th>
-                    <th>NETWORK RATE</th>
-                    <th>MONTHLY TRAFFIC</th>
-                    <th>EXPIRY / COST</th>
-                    <th>ACTIONS</th>
+                    <th>{{ lang === 'zh' ? '内存' : 'MEMORY' }}</th>
+                    <th>{{ lang === 'zh' ? '磁盘' : 'STORAGE' }}</th>
+                    <th>{{ lang === 'zh' ? '负载' : 'LOAD' }}</th>
+                    <th>{{ lang === 'zh' ? '实时速率' : 'NETWORK' }}</th>
+                    <th>{{ lang === 'zh' ? '月流量' : 'TRAFFIC' }}</th>
+                    <th>{{ lang === 'zh' ? '到期 / 成本' : 'EXPIRY / COST' }}</th>
+                    <th>{{ lang === 'zh' ? '操作' : 'ACTIONS' }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1019,19 +1032,38 @@ onMounted(() => {
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                         <small>
-                          {{ node.metadata.region || node.telemetry?.os_name || 'No heartbeat yet' }} · {{ node.id }}
+                          {{ node.metadata.region || node.telemetry?.os_name || (lang === 'zh' ? '尚未上报' : 'No heartbeat yet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
                         </small>
                       </span>
                     </td>
                     <td>
-                      <span class="status" :class="online(node) ? 'is-online' : 'is-offline'">
+                      <span class="status" :class="node.status === 'suspected' ? 'is-suspected' : online(node) ? 'is-online' : 'is-offline'">
                         <i></i>{{ nodeStatusLabel(node) }}
                       </span>
                     </td>
-                    <td>{{ node.telemetry ? `${node.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</td>
-                    <td>{{ node.telemetry ? `${bytes(node.telemetry.memory_used_bytes)} / ${bytes(node.telemetry.memory_total_bytes)}` : '—' }}</td>
-                    <td>{{ node.telemetry ? `${bytes(node.telemetry.disk_used_bytes)} / ${bytes(node.telemetry.disk_total_bytes)}` : '—' }}</td>
+                    <td>
+                      <template v-if="node.telemetry">
+                        <div>{{ node.telemetry.cpu_percent.toFixed(1) }}%</div>
+                        <div class="inline-bar"><div class="bar-fill" :class="barClass(node.telemetry.cpu_percent)" :style="{ width: `${Math.min(100, node.telemetry.cpu_percent)}%` }"></div></div>
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                    <td>
+                      <template v-if="node.telemetry && node.telemetry.memory_total_bytes">
+                        <div>{{ bytes(node.telemetry.memory_used_bytes) }} / {{ bytes(node.telemetry.memory_total_bytes) }}</div>
+                        <div class="inline-bar"><div class="bar-fill" :class="barClass((node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100)" :style="{ width: `${Math.min(100, (node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100)}%` }"></div></div>
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                    <td>
+                      <template v-if="node.telemetry && node.telemetry.disk_total_bytes">
+                        <div>{{ bytes(node.telemetry.disk_used_bytes) }} / {{ bytes(node.telemetry.disk_total_bytes) }}</div>
+                        <div class="inline-bar"><div class="bar-fill" :class="barClass((node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100)" :style="{ width: `${Math.min(100, (node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100)}%` }"></div></div>
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                    <td>{{ node.telemetry?.load_avg ? node.telemetry.load_avg[0].toFixed(2) : '—' }}</td>
                     <td>
                       <template v-if="node.telemetry">
                         ↓ {{ rate(node.telemetry.network_rx_bps ?? 0) }}<br />
@@ -1045,7 +1077,7 @@ onMounted(() => {
                         <div class="quota-bar">
                           <div
                             class="quota-fill"
-                            :class="{ warn: (trafficPercent(node) ?? 0) >= 80 }"
+                            :class="{ warn: (trafficPercent(node) ?? 0) >= 80, danger: (trafficPercent(node) ?? 0) >= 95 }"
                             :style="{ width: `${trafficPercent(node) ?? 0}%` }"
                           ></div>
                         </div>
@@ -1054,7 +1086,7 @@ onMounted(() => {
                     </td>
                     <td>
                       <div v-if="daysUntilExpiry(node.metadata.expires_on) !== null">
-                        <span :class="(daysUntilExpiry(node.metadata.expires_on) ?? 99) <= 7 ? 'red' : ''">
+                        <span :class="(daysUntilExpiry(node.metadata.expires_on) ?? 99) < 7 ? 'red' : ''">
                           {{
                             (daysUntilExpiry(node.metadata.expires_on) ?? 0) < 0
                               ? t('expired')

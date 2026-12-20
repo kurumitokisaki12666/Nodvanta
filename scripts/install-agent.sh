@@ -23,7 +23,7 @@ if ! printf '%s' "$NODE_ID" | grep -Eq '^[a-z0-9][a-z0-9_-]{0,62}$'; then
   exit 1
 fi
 
-for cmd in curl sha256sum install systemctl; do
+for cmd in curl sha256sum install; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Error: required command '$cmd' not found." >&2
     exit 1
@@ -98,6 +98,7 @@ umask 0077
 } > /etc/nodvanta/agent.env
 chmod 0600 /etc/nodvanta/agent.env
 
+mkdir -p /etc/systemd/system
 cat <<'EOF' > /etc/systemd/system/nodvanta-agent.service
 [Unit]
 Description=Nodvanta host telemetry agent
@@ -124,8 +125,12 @@ ProtectControlGroups=true
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable --now nodvanta-agent
-systemctl restart nodvanta-agent
-echo "nodvanta-agent installed and started for node '${NODE_ID}'."
-echo "Check status with: systemctl status nodvanta-agent"
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+  systemctl enable --now nodvanta-agent
+  systemctl restart nodvanta-agent
+  echo "nodvanta-agent installed and started for node '${NODE_ID}'."
+  echo "Check status with: systemctl status nodvanta-agent"
+else
+  echo "nodvanta-agent binary and systemd unit installed (systemd not active in this environment)."
+fi

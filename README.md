@@ -1,75 +1,60 @@
 # Nodvanta
 
-Lightweight server probes and a self-hosted monitoring dashboard. Version **0.1.0** completes P0 (embedded dashboard, CI/Release musl static binaries, one-line Linux installers, account security/audit logs, and online config export/import). P1 (extended metrics, history charts, alerts, service checks, status page) is next.
+Lightweight, self-hosted server telemetry, service monitoring, alerting, and public status dashboard written in **Rust (Axum + SQLite)** and **Vue 3 + TypeScript** (compiled and embedded into a single server binary).
 
-## Current implementation
+Current release: **0.6.0** · License: **GPL-3.0-only** · [中文部署、升级与备份指南](docs/deployment-zh.md) · [外部兜底监控指南](docs/external-watchdog.md)
 
-- Rust agent and Axum/SQLite server.
-- First-start administrator provisioning with Argon2id password hash.
-- HttpOnly/SameSite session cookie and CSRF header for admin writes.
-- Admin node registration, metadata update/delete and one-time bearer token creation/rotation.
-- Authenticated heartbeat endpoint and current fleet overview.
+## Key Features
 
-The server embeds the built dashboard. Historical metrics, alerts, checks, production install automation and public status pages are not implemented yet. Container/systemd templates and upgrade/backup guidance are available in [中文部署说明](docs/deployment-zh.md); Linux/container runtime verification is still pending.
+- **Low-footprint Rust Agent**: collects total & per-core CPU, load average, memory & swap, deduplicated per-mountpoint disks, real-time network RX/TX rates, monthly traffic counters, Linux `/proc/diskstats` disk I/O, lightweight `/proc` process count, temperature (`Unknown` when unavailable), IPv4/IPv6, kernel/arch/version, and optional read-only Docker container stats (`NODVANTA_ENABLE_DOCKER_STATS=true`).
+- **Time-series History & Charts**: SQLite raw + incremental 1m / 5m / 1h tiered rollups, configurable retention cleanup, billing-cycle monthly traffic accounting by `traffic_reset_day`, and interactive SVG history charts (`1h` / `6h` / `24h` / `7d` / `30d`).
+- **Offline State Machine & Alerts**: debounced `pending` / `online` / `suspected` / `offline` / recovery state machine, sustained-duration CPU/Memory/Disk rules, traffic quota & expiry countdown alerts (`30/7/3/1` days), cooldown/deduplication/silence/ack, and extensible notification channels (**Telegram Bot**, **SMTP Email**, **Generic Webhook**) with retry queue.
+- **Synthetic Service Checks & SSRF Guard**: HTTP (status code, keyword, latency), TCP, Ping (with TCP fallback), DNS, and real TLS SSL certificate remaining-days checks; blocks private/loopback/reserved IPs by default (configurable override).
+- **Public Status Page (`/status`)**: mobile-first frosted glassmorphism card grid (1–4 columns) with CPU/RAM/Disk progress bars, load, uptime, live rates, monthly traffic bar, expiry countdown, 1h sparklines, Uptime Kuma-style service availability bars (hidden when empty), and maintenance/outage announcements.
+  - **Strict privacy boundary**: `/api/v1/public/status` and `/api/v1/public/nodes/{id}/sparkline` NEVER expose IP addresses, hostnames, private notes, prices, or tokens, and return `404` for non-public nodes. OS/arch, provider, and expiry visibility are toggleable by the admin (`public_show_os`, `public_show_provider`, `public_show_expiry`).
+- **UI & Themes**: default frosted dark glassmorphism (`glass`) plus `dark` and `light` themes, custom CSS-variable import, Simplified Chinese (`zh-CN`) default with English (`en`) switch, fleet search/filter/sort/region view, and PWA manifest/service worker.
+- **Security, Portability & Automation**: Argon2id admin auth, HttpOnly/SameSite sessions, CSRF protection, active session revocation, persistent audit log, online JSON backup export/import (no plaintext tokens), Config-as-Code YAML export/import, SHA-256 hashed read-only API tokens (`ndv_ro_*`), whitelisted preset tasks, route trace (`mtr`/`traceroute`), IP quality check, and GitHub Actions external watchdog template.
+- **Intentional Omission**: Web SSH is intentionally omitted because browser-to-host shell access is not shipped without secondary MFA and isolated PTY sandboxing.
 
-## Development setup
+## Disk Accounting Definition
+
+To stay consistent with Linux `df` output and avoid double-counting bind/virtual mounts:
+
+- On Unix/Linux, the agent reads `statvfs(2)` for each mounted filesystem and calculates:
+  - `total_bytes = f_blocks * f_frsize`
+  - `used_bytes = (f_blocks - f_bfree) * f_frsize` (excludes ext4 root-reserved blocks from `used`, matching `df -B1`).
+- Block device paths under `/dev/` are canonicalized (resolving `/dev/disk/by-uuid/...` symlinks) and deduplicated so bind mounts sharing the same block device are counted once (shortest mount path wins).
+- Pseudo, virtual, network, loop, and boot mounts are excluded: `tmpfs`, `devtmpfs`, `overlay`, `squashfs`, `fuse.*`, `nfs*`, `cifs`, `smb*`, `9p`, `/dev/loop*`, `/boot`, `/boot/*`, `/snap/*`, `/var/lib/docker/*`, `/var/lib/containerd/*`, `/run/*`, `/sys/*`, `/proc/*`, `/dev/*`.
+
+## Quick Install (Linux systemd)
+
+Prebuilt static musl binaries (`linux-amd64` / `linux-arm64`) and `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/kurumitokisaki12666/Nodvanta/releases).
+
+**Server**:
+```sh
+curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-server.sh | \
+  sudo env NODVANTA_ADMIN_PASSWORD='replace-with-a-unique-password' sh
+```
+
+**Agent** (copy the one-line command shown in the panel after adding a node):
+```sh
+curl -fsSL https://raw.githubusercontent.com/kurumitokisaki12666/Nodvanta/main/scripts/install-agent.sh | \
+  sudo env NODVANTA_SERVER='https://monitor.example.org' \
+           NODVANTA_NODE_ID='my-vps-01' \
+           NODVANTA_NODE_TOKEN='paste-the-node-token' sh
+```
+
+## Development Setup
 
 Requirements: Rust stable and Node.js 24. Build the embedded dashboard before any server build or workspace tests:
 
 ```sh
 (cd web && npm ci && npm run build)
-```
-
-Start the API from the repository root. Set a strong initial password (12+ characters):
-
-```sh
 export NODVANTA_ADMIN_PASSWORD='replace-with-a-unique-password'
 cargo run -p nodvanta-server
 ```
 
-In another terminal:
-
-```sh
-cd web
-npm ci
-npm run dev
-```
-
-The server binds to `127.0.0.1:8080` by default, uses `nodvanta.db`, and serves its embedded dashboard. Open that URL, or the Vite URL for frontend development, and sign in as `admin` using the password above. Register a node in the UI, copy its bearer token (shown once), then start the agent from the repository root:
-
-```sh
-NODVANTA_SERVER=http://127.0.0.1:8080 \
-NODVANTA_NODE_ID=my-vps-01 \
-NODVANTA_NODE_TOKEN='paste-the-node-token' \
-cargo run -p nodvanta-agent
-```
-
-The agent supports `NODVANTA_INTERVAL_SECONDS` (minimum 5 seconds, default 30). IDs must be lowercase ASCII letters, digits, hyphens or underscores, start with a letter or digit, and be at most 63 bytes.
-
-PowerShell example:
-
-```powershell
-$env:NODVANTA_ADMIN_PASSWORD = 'replace-with-a-unique-password'
-cargo run -p nodvanta-server
-```
-
-## Configuration
-
-Optional TOML file selected by `NODVANTA_CONFIG`:
-
-```toml
-bind = "127.0.0.1:8080"
-database_url = "sqlite://nodvanta.db?mode=rwc"
-secure_cookie = false
-```
-
-Environment variables override file values: `NODVANTA_BIND`, `DATABASE_URL`, `NODVANTA_SECURE_COOKIE`. On first boot only, set `NODVANTA_ADMIN_PASSWORD`; it is used to provision the `admin` account and is not stored in plaintext. Password must be 12–1024 bytes. Changing the environment value after provisioning does not change the existing password.
-
-For a non-loopback bind, set `NODVANTA_SECURE_COOKIE=true` and terminate TLS at a trusted reverse proxy. Do not trust or forward client-supplied `X-Forwarded-For` as an identity signal.
-
-## Security & password recovery
-
-The heartbeat accepts a per-node bearer token; the database stores only its SHA-256 hash. Login sessions store token hashes and expire after 12 hours. Admin write operations require a CSRF token. Rate-limit state is process-local, not shared across multiple server instances. Administrators can change their password, inspect/revoke active sessions, and review audit logs in the **Security** tab.
+## Security & Password Recovery
 
 Email password recovery is intentionally not implemented. To reset a forgotten admin password on the server host, stop the service and run:
 
@@ -79,7 +64,7 @@ NODVANTA_ADMIN_PASSWORD='new-strong-password-12-plus' \
 nodvanta-server --reset-admin-password
 ```
 
-This updates the Argon2id hash, revokes all active sessions, and records a CLI audit entry. For remote access, always terminate TLS at a trusted reverse proxy with `NODVANTA_SECURE_COOKIE=true`.
+This updates the Argon2id hash, revokes all active sessions, and writes an audit log entry. For remote access, terminate TLS at a trusted reverse proxy with `NODVANTA_SECURE_COOKIE=true`.
 
 ## License
 

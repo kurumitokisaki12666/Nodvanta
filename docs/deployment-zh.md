@@ -1,6 +1,16 @@
-# 部署、升级与备份（0.1.0 / P0 完成）
+# 部署、升级与备份（0.6.0）
 
-当前版本已完成 P0 阶段：内置前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）以及在线配置导出导入。
+当前版本 `0.6.0` 已包含：内嵌前端单二进制、GitHub Actions CI（含容器健康检查）与 linux `amd64`/`arm64` musl 静态二进制 Release、一键安装脚本、账号安全（改密/会话吊销/审计日志/CLI 重置密码）、在线 JSON/YAML 导出导入、全量指标与分级降采样图表、离线防抖告警与多渠道通知、HTTP/TCP/Ping/DNS/SSL 服务检测（含 SSRF 防护），以及移动端优先的毛玻璃公开状态页 `/status`。
+
+## 公开状态页与隐私边界（`/status`）
+
+- 公开状态页可在后台 **服务检测** 页面一键开关（默认开启），仅展示勾选「公开」的节点与服务检测；未公开节点在 `/api/v1/public/status` 与 `/api/v1/public/nodes/{id}/sparkline` 中均不可见（趋势接口返回 `404`）。
+- 公开接口**永不暴露** IP、hostname、备注、价格与令牌；系统/架构（`public_show_os`）、服务商（`public_show_provider`）、到期倒计时（`public_show_expiry`）支持管理员独立开关。
+
+## 磁盘统计口径说明
+
+- Linux/Unix 下 Agent 通过 `statvfs(2)` 计算 `total = f_blocks * f_frsize`、`used = (f_blocks - f_bfree) * f_frsize`（与 `df -B1` 一致，不把 ext4 5% root 保留块计入已用）。
+- 对 `/dev/*` 符号链接做规范化去重，并排除 `tmpfs`、`overlay`、`squashfs`、`fuse.*`、`nfs*`、`cifs`、`/dev/loop*`、`/boot`、`/boot/*`、`/snap/*`、`/var/lib/docker/*` 等虚拟/重复挂载点。
 
 ## 一键安装（Linux systemd）
 
