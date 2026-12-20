@@ -1050,16 +1050,20 @@ dependencies = [
  "nodvanta-common",
  "rand 0.8.8",
  "reqwest",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tower",
  "tracing",
  "tracing-subscriber",
  "url",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

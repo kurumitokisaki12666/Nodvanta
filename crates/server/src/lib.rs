@@ -1,8 +1,10 @@
 pub mod alerts;
 pub mod backup;
 pub mod metrics;
+pub mod monitors;
 pub mod notify;
 pub mod security;
+pub mod status;
 
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -195,6 +197,7 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/v1/bootstrap", get(bootstrap_status))
+        .route("/api/v1/public/status", get(status::get_public_status))
         .route("/api/v1/auth/login", post(login));
     let authenticated = Router::new()
         .route("/api/v1/auth/logout", post(logout))
@@ -245,6 +248,28 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/notification-deliveries",
             get(notify::list_deliveries),
+        )
+        .route(
+            "/api/v1/checks",
+            get(monitors::list_checks).post(monitors::create_check),
+        )
+        .route(
+            "/api/v1/checks/{id}",
+            put(monitors::update_check).delete(monitors::delete_check),
+        )
+        .route("/api/v1/checks/{id}/run", post(monitors::run_check_now))
+        .route("/api/v1/checks/{id}/history", get(monitors::check_history))
+        .route(
+            "/api/v1/settings",
+            get(status::get_settings).put(status::update_settings),
+        )
+        .route(
+            "/api/v1/incidents",
+            get(status::list_incidents).post(status::create_incident),
+        )
+        .route(
+            "/api/v1/incidents/{id}",
+            put(status::update_incident).delete(status::delete_incident),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -366,6 +391,16 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
             }
             if let Err(err) = notify::retry_failed_deliveries(&alert_db).await {
                 tracing::warn!(%err, "failed to retry notification deliveries");
+            }
+        }
+    });
+    let monitor_db = state.db.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            if let Err(err) = monitors::run_due_checks(&monitor_db).await {
+                tracing::warn!(%err, "failed to run service checks");
             }
         }
     });
@@ -2077,5 +2112,260 @@ mod tests {
         assert_eq!(sum.active_count, 1);
 
         hook_task.abort();
+    }
+
+    #[tokio::test]
+    async fn http_check_ssrf_guard_alert_lifecycle_and_public_status_page() {
+        let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let h_clone = healthy.clone();
+        let target_app = Router::new().route(
+            "/healthz",
+            get(move || {
+                let h = h_clone.clone();
+                async move {
+                    if h.load(std::sync::atomic::Ordering::SeqCst) {
+                        (StatusCode::OK, "service-alive")
+                    } else {
+                        (StatusCode::INTERNAL_SERVER_ERROR, "down")
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap();
+        let target_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, target_app).await;
+        });
+
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+
+        // Create HTTP check targeting loopback
+        let chk_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/checks")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&monitors::UpsertServiceCheck {
+                            name: "Local API".into(),
+                            kind: "http".into(),
+                            target: format!("http://{target_addr}/healthz"),
+                            interval_sec: 60,
+                            timeout_sec: 5,
+                            expected_status: Some(200),
+                            keyword: "service-alive".into(),
+                            ssl_warn_days: 14,
+                            public: true,
+                            enabled: true,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chk_resp.status(), StatusCode::CREATED);
+        let chk: monitors::ServiceCheck =
+            serde_json::from_slice(&to_bytes(chk_resp.into_body(), 4096).await.unwrap()).unwrap();
+
+        // 1) Default SSRF guard blocks loopback target
+        let blocked_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/checks/{}/run", chk.id))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let blocked: monitors::CheckResultPoint =
+            serde_json::from_slice(&to_bytes(blocked_resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert!(!blocked.ok);
+        assert!(blocked.message.contains("SSRF blocked"));
+
+        // 2) Explicitly allow private checks in settings
+        let set_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"allow_private_checks":"true"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_resp.status(), StatusCode::NO_CONTENT);
+
+        // 3) Check passes when healthy
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/checks/{}/run", chk.id))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ok_res: monitors::CheckResultPoint =
+            serde_json::from_slice(&to_bytes(ok_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(ok_res.ok);
+        assert_eq!(ok_res.status_code, Some(200));
+
+        // 4) Flip target to 500 -> check fails and triggers alert
+        healthy.store(false, std::sync::atomic::Ordering::SeqCst);
+        let fail_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/checks/{}/run", chk.id))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let fail_res: monitors::CheckResultPoint =
+            serde_json::from_slice(&to_bytes(fail_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(!fail_res.ok);
+        assert_eq!(fail_res.status_code, Some(500));
+
+        // 5) Recover -> check passes and resolves alert
+        healthy.store(true, std::sync::atomic::Ordering::SeqCst);
+        let rec_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/checks/{}/run", chk.id))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let rec_res: monitors::CheckResultPoint =
+            serde_json::from_slice(&to_bytes(rec_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(rec_res.ok);
+
+        // 6) Public status page shows only public nodes & checks + incidents
+        for (id, name, is_pub) in [
+            ("pub-node", "Public Tokyo", true),
+            ("priv-node", "Secret DB", false),
+        ] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/nodes")
+                        .header(header::COOKIE, &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&CreateNode {
+                                id: id.into(),
+                                metadata: NodeMetadata {
+                                    name: name.into(),
+                                    public: is_pub,
+                                    ..Default::default()
+                                },
+                            })
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::CREATED);
+        }
+
+        let inc_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/incidents")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"title":"Planned Maintenance","body":"Router upgrade","severity":"info","status":"monitoring"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inc_resp.status(), StatusCode::CREATED);
+
+        // Unauthenticated GET /api/v1/public/status
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_resp.status(), StatusCode::OK);
+        let pub_status: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_resp.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(pub_status.nodes.len(), 1);
+        assert_eq!(pub_status.nodes[0].id, "pub-node");
+        assert_eq!(pub_status.checks.len(), 1);
+        assert_eq!(pub_status.incidents.len(), 1);
+
+        // Disable public status page -> 404
+        let dis_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"public_status_enabled":"false"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dis_resp.status(), StatusCode::NO_CONTENT);
+
+        let hidden_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hidden_resp.status(), StatusCode::NOT_FOUND);
+
+        target_task.abort();
     }
 }
