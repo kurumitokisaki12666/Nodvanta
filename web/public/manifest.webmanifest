@@ -1,0 +1,9 @@
+{
+  "name": "Nodvanta Infrastructure Monitor",
+  "short_name": "Nodvanta",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080d16",
+  "theme_color": "#080d16",
+  "description": "Lightweight self-hosted server telemetry, service checks, and alerting panel."
+}

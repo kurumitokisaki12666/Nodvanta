@@ -4,9 +4,10 @@ import MetricChart from './components/MetricChart.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
+import ToolsPanel from './components/ToolsPanel.vue'
 import { translate, type Lang } from './i18n'
 
-type Tab = 'nodes' | 'checks' | 'alerts' | 'security' | 'backup'
+type Tab = 'nodes' | 'checks' | 'alerts' | 'tools' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
 type SortKey = 'name' | 'status' | 'cpu' | 'expiry' | 'cost'
 type DiskMount = {
@@ -64,6 +65,7 @@ type Telemetry = {
   kernel_version?: string
   arch?: string
   agent_version?: string
+  containers?: { id: string; name: string; status: string; cpu_percent: number; mem_usage: string }[]
 }
 type Node = {
   id: string
@@ -134,7 +136,7 @@ const emptyMeta = (): Meta => ({
 const tab = ref<Tab>('nodes')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
 const lang = ref<Lang>((localStorage.getItem('nodvanta_lang') as Lang) === 'en' ? 'en' : 'zh')
-const theme = ref<'dark' | 'light'>(localStorage.getItem('nodvanta_theme') === 'light' ? 'light' : 'dark')
+const theme = ref<string>(localStorage.getItem('nodvanta_theme') || 'dark')
 const t = (key: string) => translate(lang.value, key)
 
 function toggleLang() {
@@ -142,10 +144,22 @@ function toggleLang() {
   localStorage.setItem('nodvanta_lang', lang.value)
 }
 
+function setTheme(next: string) {
+  theme.value = next
+  localStorage.setItem('nodvanta_theme', next)
+  document.documentElement.dataset.theme = next
+}
+
 function toggleTheme() {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  localStorage.setItem('nodvanta_theme', theme.value)
-  document.documentElement.dataset.theme = theme.value
+  setTheme(theme.value === 'dark' ? 'light' : theme.value === 'light' ? 'glass' : 'dark')
+}
+
+function applyCustomTheme(vars: Record<string, string>) {
+  for (const [k, v] of Object.entries(vars)) {
+    if (k.startsWith('--') && typeof v === 'string') {
+      document.documentElement.style.setProperty(k, v)
+    }
+  }
 }
 
 // Fleet filters, sorting & region view
@@ -714,6 +728,7 @@ onMounted(() => {
         <button type="button" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">▦</button>
         <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>
         <button type="button" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">⚠</button>
+        <button type="button" :class="{ active: tab === 'tools' }" :title="t('tools')" @click="switchTab('tools')">⚙</button>
         <button type="button" :class="{ active: tab === 'security' }" :title="t('security')" @click="switchTab('security')">⛨</button>
         <button type="button" :class="{ active: tab === 'backup' }" :title="t('backup')" @click="switchTab('backup')">⇪</button>
       </div>
@@ -728,6 +743,7 @@ onMounted(() => {
           <button type="button" class="nav-pill" :class="{ active: tab === 'alerts' }" @click="switchTab('alerts')">
             {{ t('alerts') }}<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
           </button>
+          <button type="button" class="nav-pill" :class="{ active: tab === 'tools' }" @click="switchTab('tools')">{{ t('tools') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">{{ t('security') }}</button>
           <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
           <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
@@ -857,6 +873,31 @@ onMounted(() => {
                     <td>{{ d.fs_type || '—' }}</td>
                     <td>{{ bytes(d.used_bytes) }} / {{ bytes(d.total_bytes) }}</td>
                     <td>{{ d.total_bytes ? `${((d.used_bytes / d.total_bytes) * 100).toFixed(1)}%` : '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section v-if="selectedNode.telemetry?.containers?.length" class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">DOCKER CONTAINERS (READ-ONLY)</div>
+                <h2>Containers <span>{{ selectedNode.telemetry.containers.length }}</span></h2>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>ID</th><th>NAME</th><th>STATUS</th><th>CPU</th><th>MEMORY</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="c in selectedNode.telemetry.containers" :key="c.id">
+                    <td><code>{{ c.id }}</code></td>
+                    <td>{{ c.name }}</td>
+                    <td>{{ c.status }}</td>
+                    <td>{{ c.cpu_percent.toFixed(1) }}%</td>
+                    <td>{{ c.mem_usage }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -1048,6 +1089,11 @@ onMounted(() => {
       <!-- ALERTS TAB -->
       <template v-else-if="tab === 'alerts'">
         <AlertsPanel :request="request" :node-ids="nodes.map(n => n.id)" @changed="refresh" />
+      </template>
+
+      <!-- P2 TOOLS TAB -->
+      <template v-else-if="tab === 'tools'">
+        <ToolsPanel :request="request" :current-theme="theme" @set-theme="setTheme" @apply-custom-theme="applyCustomTheme" />
       </template>
 
       <!-- SECURITY TAB -->

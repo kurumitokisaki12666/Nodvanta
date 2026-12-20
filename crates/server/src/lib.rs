@@ -3,6 +3,7 @@ pub mod backup;
 pub mod metrics;
 pub mod monitors;
 pub mod notify;
+pub mod p2;
 pub mod security;
 pub mod status;
 
@@ -271,6 +272,22 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/incidents/{id}",
             put(status::update_incident).delete(status::delete_incident),
         )
+        .route(
+            "/api/v1/api-tokens",
+            get(p2::list_api_tokens).post(p2::create_api_token),
+        )
+        .route("/api/v1/api-tokens/{id}", delete(p2::delete_api_token))
+        .route("/api/v1/config/export.yaml", get(p2::export_yaml))
+        .route(
+            "/api/v1/config/import.yaml",
+            post(p2::import_yaml).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route("/api/v1/tools/route-trace", post(p2::run_route_trace))
+        .route("/api/v1/tools/route-traces", get(p2::list_route_traces))
+        .route("/api/v1/tools/ip-quality", post(p2::check_ip_quality))
+        .route("/api/v1/tasks", get(p2::list_tasks).post(p2::create_task))
+        .route("/api/v1/tasks/{id}/run", post(p2::run_task_now))
+        .route("/api/v1/tasks/{id}", delete(p2::delete_task))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -425,7 +442,7 @@ async fn bootstrap_status(
     }))
 }
 
-fn random_secret(length: usize) -> String {
+pub(crate) fn random_secret(length: usize) -> String {
     OsRng
         .sample_iter(&Alphanumeric)
         .take(length)
@@ -433,7 +450,7 @@ fn random_secret(length: usize) -> String {
         .collect()
 }
 
-fn hash_secret(secret: &str) -> String {
+pub(crate) fn hash_secret(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
 }
 
@@ -629,6 +646,34 @@ async fn require_session(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    // Allow read-only API bearer tokens strictly on GET/HEAD to read endpoints
+    if let Some(bearer) = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        if bearer.starts_with("ndv_ro_") {
+            if request.method() != Method::GET && request.method() != Method::HEAD {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let path = request.uri().path();
+            let allowed_read = path == "/api/v1/nodes"
+                || path.starts_with("/api/v1/nodes/")
+                || path == "/api/v1/checks"
+                || path.starts_with("/api/v1/checks/")
+                || path == "/api/v1/alerts/events"
+                || path == "/api/v1/alerts/summary";
+            if !allowed_read {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if p2::verify_readonly_bearer_token(&state.db, bearer).await {
+                return Ok(next.run(request).await);
+            }
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+
     let (token, current) = session(&state, request.headers()).await?;
     if request.method() != Method::GET && request.method() != Method::HEAD {
         let supplied = request
@@ -1041,6 +1086,7 @@ mod tests {
             kernel_version: "6.8.0".into(),
             arch: "x86_64".into(),
             agent_version: "0.2.0".into(),
+            containers: vec![],
         }
     }
 
@@ -2367,5 +2413,158 @@ mod tests {
         assert_eq!(hidden_resp.status(), StatusCode::NOT_FOUND);
 
         target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn readonly_api_token_yaml_config_and_whitelisted_tasks() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+
+        // Create read-only API token
+        let tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/api-tokens")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Grafana RO"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tok_resp.status(), StatusCode::CREATED);
+        let tok: p2::CreatedApiToken =
+            serde_json::from_slice(&to_bytes(tok_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(tok.token.starts_with("ndv_ro_"));
+
+        // Read-only token can GET /api/v1/nodes
+        let ro_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/nodes")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", tok.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ro_get.status(), StatusCode::OK);
+
+        // Read-only token is FORBIDDEN on POST /api/v1/nodes
+        let ro_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", tok.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"id":"bad","metadata":{}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ro_post.status(), StatusCode::FORBIDDEN);
+
+        // YAML import + export round-trip
+        let yaml_in = "\
+version: 1
+nodes:
+  - id: yaml-vps-01
+    metadata:
+      name: YAML Node
+      region: SG
+checks: []
+alert_rules: []
+";
+        let imp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/config/import.yaml")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::from(yaml_in))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imp.status(), StatusCode::OK);
+
+        let exp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/config/export.yaml")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp.status(), StatusCode::OK);
+        let exp_text =
+            String::from_utf8(to_bytes(exp.into_body(), 16 * 1024).await.unwrap().to_vec())
+                .unwrap();
+        assert!(exp_text.contains("yaml-vps-01"));
+
+        // Whitelisted task succeeds; non-whitelisted preset rejected
+        let bad_task = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Evil","preset":"bash"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_task.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let good_task = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Self Check","preset":"health_self_check","timeout_sec":10}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_task.status(), StatusCode::CREATED);
+        let task: p2::ScheduledTask =
+            serde_json::from_slice(&to_bytes(good_task.into_body(), 4096).await.unwrap()).unwrap();
+
+        let run_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/tasks/{}/run", task.id))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run_resp.status(), StatusCode::OK);
+        let run: p2::TaskRunRecord =
+            serde_json::from_slice(&to_bytes(run_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(run.status, "ok");
     }
 }

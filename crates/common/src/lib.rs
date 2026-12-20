@@ -18,6 +18,15 @@ pub struct MonthlyTrafficSummary {
     pub total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ContainerStat {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub cpu_percent: f32,
+    pub mem_usage: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Telemetry {
     pub hostname: String,
@@ -64,6 +73,8 @@ pub struct Telemetry {
     pub arch: String,
     #[serde(default)]
     pub agent_version: String,
+    #[serde(default)]
+    pub containers: Vec<ContainerStat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +276,7 @@ mod tests {
             kernel_version: "6.8.0".into(),
             arch: "x86_64".into(),
             agent_version: "0.2.0".into(),
+            containers: vec![],
         }
     }
 

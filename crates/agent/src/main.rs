@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::Utc;
-use nodvanta_common::{valid_node_id, DiskMountTelemetry, Telemetry};
+use nodvanta_common::{valid_node_id, ContainerStat, DiskMountTelemetry, Telemetry};
 use reqwest::Url;
 use std::{
     collections::HashSet,
@@ -61,6 +61,9 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "unknown".into());
     let static_kernel = System::kernel_version().unwrap_or_default();
     let static_arch = std::env::consts::ARCH.to_owned();
+    let docker_enabled = env::var("NODVANTA_ENABLE_DOCKER_STATS")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
 
     loop {
         let now = Instant::now();
@@ -159,6 +162,11 @@ async fn main() -> Result<()> {
             kernel_version: static_kernel.clone(),
             arch: static_arch.clone(),
             agent_version: AGENT_VERSION.to_owned(),
+            containers: if docker_enabled {
+                collect_docker_stats().await
+            } else {
+                Vec::new()
+            },
         };
 
         if let Err(error) = client
@@ -358,6 +366,49 @@ pub fn parse_proc_diskstats(content: &str) -> (u64, u64) {
         read_sectors.saturating_mul(512),
         write_sectors.saturating_mul(512),
     )
+}
+
+async fn collect_docker_stats() -> Vec<ContainerStat> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("docker")
+            .args([
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}",
+            ])
+            .output(),
+    )
+    .await;
+    let Ok(Ok(out)) = output else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 4 {
+                return None;
+            }
+            let cpu = parts[2]
+                .trim()
+                .trim_end_matches('%')
+                .parse::<f32>()
+                .unwrap_or(0.0);
+            Some(ContainerStat {
+                id: parts[0].trim().chars().take(12).collect(),
+                name: parts[1].trim().chars().take(128).collect(),
+                status: "running".into(),
+                cpu_percent: cpu.clamp(0.0, 10000.0),
+                mem_usage: parts[3].trim().chars().take(64).collect(),
+            })
+        })
+        .take(64)
+        .collect()
 }
 
 #[cfg(test)]

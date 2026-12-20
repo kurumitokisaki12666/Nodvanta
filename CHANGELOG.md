@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+- P2: Add optional read-only Docker container statistics in agent (`NODVANTA_ENABLE_DOCKER_STATS=true`) and node detail UI.
+- P2: Add route trace runner (`mtr`/`traceroute` without shell interpolation; reports clearly when unavailable without fabricating output) with persisted trace history (`0007_p2_extensions.sql`).
+- P2: Add configurable IP quality / unlock reachability checker (records `checked_at`, reports `unknown` on failure without fabricating results).
+- P2: Add whitelisted preset tasks (`health_self_check`, `route_trace`) with timeout bounds, execution logs, and audit trail.
+- P2: Add Config-as-Code YAML export/import (`/api/v1/config/export.yaml`, `/api/v1/config/import.yaml`) and SHA-256 hashed read-only API tokens (`ndv_ro_*`).
+- P2: Add CSS-variable theme system (Dark / Light / Glassmorphism + custom variable import) and PWA manifest + service worker.
+- P2: Add external fallback watchdog GitHub Actions workflow template (`.github/workflows/external-watchdog.yml`) and documentation (`docs/external-watchdog.md`).
+- Security decision: Web SSH is intentionally omitted in 0.5.0 because providing a browser-to-host shell without secondary MFA, isolated PTY sandboxing, and session recording would weaken the security posture.
+
 ## 0.4.0 - 2026-12-20
 - P1.3: Add synthetic service monitoring (`0006_monitors_status.sql`) supporting HTTP (status code, keyword, latency), TCP, Ping (with TCP fallback), DNS, and SSL certificate remaining-days checks using real TLS handshakes; default SSRF protection blocks private/loopback/reserved IPs with configurable override; check failures and recoveries automatically feed into alerts and history.
 - P1.3: Add switchable Public Status Page (`/status` and `/api/v1/public/status`) showing only public nodes, public service checks with uptime/latency/SSL days, and administrator-published maintenance/outage announcements.

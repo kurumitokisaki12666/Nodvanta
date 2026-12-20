@@ -1,0 +1,28 @@
+name: External Watchdog (Fallback Monitor)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    if: vars.NODVANTA_PANEL_URL != ''
+    steps:
+      - name: Probe Nodvanta panel health
+        env:
+          PANEL_URL: ${{ vars.NODVANTA_PANEL_URL }}
+          WEBHOOK_URL: ${{ secrets.NODVANTA_WATCHDOG_WEBHOOK }}
+        run: |
+          if curl -fsS --max-time 10 "${PANEL_URL%/}/api/health" | grep -qx 'ok'; then
+            echo "Panel is healthy."
+            exit 0
+          fi
+          echo "Panel health check FAILED!"
+          if [ -n "$WEBHOOK_URL" ]; then
+            curl -fsS -X POST -H "Content-Type: application/json" \
+              -d "{\"event_type\":\"watchdog.down\",\"rule_name\":\"External Watchdog\",\"metric\":\"panel_health\",\"target\":\"${PANEL_URL}\",\"status\":\"firing\",\"message\":\"Nodvanta panel health check failed from GitHub Actions watchdog.\"}" \
+              "$WEBHOOK_URL" || true
+          fi
+          exit 1
