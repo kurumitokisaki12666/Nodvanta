@@ -1,7 +1,7 @@
 use crate::{record_audit, AppState, PeerIp};
 use axum::{
     body::Bytes,
-    extract::{Extension, State},
+    extract::{Extension, Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -27,7 +27,7 @@ fn default_bg_blur() -> u8 {
     6
 }
 fn default_bg_overlay() -> f32 {
-    0.78
+    0.58
 }
 fn default_bg_position() -> String {
     "cover".to_owned()
@@ -36,7 +36,7 @@ fn default_density() -> String {
     "normal".to_owned()
 }
 fn default_radius_px() -> u8 {
-    6
+    14
 }
 fn default_font_size_px() -> u8 {
     13
@@ -59,6 +59,8 @@ pub struct BackgroundConfig {
     pub url: String,
     #[serde(default)]
     pub upload_id: Option<String>,
+    #[serde(default)]
+    pub builtin_id: Option<String>,
     #[serde(default = "default_bg_blur")]
     pub blur_px: u8,
     #[serde(default = "default_bg_overlay")]
@@ -73,6 +75,7 @@ impl Default for BackgroundConfig {
             mode: default_bg_mode(),
             url: String::new(),
             upload_id: None,
+            builtin_id: None,
             blur_px: default_bg_blur(),
             overlay_opacity: default_bg_overlay(),
             position: default_bg_position(),
@@ -413,8 +416,19 @@ pub fn validate_appearance(cfg: &AppearanceConfig) -> Result<(), &'static str> {
     {
         return Err("unknown preset");
     }
-    if !matches!(cfg.background.mode.as_str(), "none" | "upload" | "url") {
+    if !matches!(
+        cfg.background.mode.as_str(),
+        "none" | "builtin" | "upload" | "url"
+    ) {
         return Err("invalid background mode");
+    }
+    if cfg.background.mode == "builtin" {
+        let Some(ref bid) = cfg.background.builtin_id else {
+            return Err("builtin wallpaper id is required when mode is builtin");
+        };
+        if !is_valid_builtin_wallpaper_id(bid) {
+            return Err("invalid builtin wallpaper id");
+        }
     }
     if cfg.background.blur_px > 40 {
         return Err("blur_px out of range (0..=40)");
@@ -619,6 +633,7 @@ pub async fn clear_background(
     cfg.background.mode = "none".to_owned();
     cfg.background.url.clear();
     cfg.background.upload_id = None;
+    cfg.background.builtin_id = None;
     save_appearance_db(&state.db, &cfg).await?;
     let _ = record_audit(
         &state.db,
@@ -652,6 +667,138 @@ pub async fn reset_appearance(
     )
     .await;
     Ok(Json(cfg))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WallpaperItem {
+    pub id: String,
+    pub name_zh: String,
+    pub name_en: String,
+    pub url: String,
+    pub source: String,
+    pub resolution: String,
+    pub license: String,
+}
+
+const BUILTIN_WALLPAPERS: &[(&str, &str, &str)] = &[
+    ("crimson-clockwork", "绯红刻钟", "Crimson Clockwork"),
+    ("midnight-shrine", "红月鸟居", "Midnight Shrine"),
+    ("tokyo-rain", "雨夜东京", "Tokyo Rain"),
+    ("sakura-eclipse", "樱月蚀夜", "Sakura Eclipse"),
+    ("starlit-observatory", "星空天文台", "Starlit Observatory"),
+    ("obsidian-aurora", "暗夜极光", "Obsidian Aurora"),
+];
+
+pub fn is_valid_builtin_wallpaper_id(id: &str) -> bool {
+    if BUILTIN_WALLPAPERS.iter().any(|(k, _, _)| *k == id) {
+        return true;
+    }
+    if let Some(fname) = id.strip_prefix("local/") {
+        return is_safe_local_wallpaper_name(fname);
+    }
+    false
+}
+
+fn is_safe_local_wallpaper_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 128 {
+        return false;
+    }
+    if name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.starts_with('.')
+        || name.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+}
+
+fn wallpapers_dir() -> std::path::PathBuf {
+    std::env::var("NODVANTA_WALLPAPERS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("wallpapers"))
+}
+
+pub async fn list_wallpapers() -> Json<Vec<WallpaperItem>> {
+    let mut items: Vec<WallpaperItem> = BUILTIN_WALLPAPERS
+        .iter()
+        .map(|(id, zh, en)| WallpaperItem {
+            id: (*id).to_owned(),
+            name_zh: (*zh).to_owned(),
+            name_en: (*en).to_owned(),
+            url: format!("/wallpapers/{id}.jpg"),
+            source: "builtin".to_owned(),
+            resolution: "1920x1080".to_owned(),
+            license: "Original / GPL-3.0".to_owned(),
+        })
+        .collect();
+
+    let dir = wallpapers_dir();
+    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+        let mut locals = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if !is_safe_local_wallpaper_name(&fname) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata().await {
+                if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BG_IMAGE_BYTES as u64 {
+                    continue;
+                }
+            }
+            let stem = std::path::Path::new(&fname)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| fname.clone());
+            locals.push(WallpaperItem {
+                id: format!("local/{fname}"),
+                name_zh: stem.clone(),
+                name_en: stem,
+                url: format!("/api/v1/wallpapers/local/{fname}"),
+                source: "local".to_owned(),
+                resolution: "Custom".to_owned(),
+                license: "Local".to_owned(),
+            });
+        }
+        locals.sort_by(|a, b| a.id.cmp(&b.id));
+        items.extend(locals);
+    }
+
+    Json(items)
+}
+
+pub async fn serve_local_wallpaper(Path(filename): Path<String>) -> Response {
+    if !is_safe_local_wallpaper_name(&filename) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = wallpapers_dir().join(&filename);
+    let Ok(data) = tokio::fs::read(&path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(content_type) = detect_real_image(&data) else {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    };
+    let mut resp = data.into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    resp.headers_mut().insert(
+        "content-security-policy",
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    resp
 }
 
 pub async fn serve_background(State(state): State<AppState>) -> Response {
@@ -749,6 +896,13 @@ mod tests {
         assert!(validate_upload_filename(Some("../../etc/passwd")).is_err());
         assert!(validate_upload_filename(Some("bg.svg")).is_err());
         assert!(validate_upload_filename(Some("wall.png")).is_ok());
+
+        // Builtin & local wallpaper ID validation
+        assert!(is_valid_builtin_wallpaper_id("crimson-clockwork"));
+        assert!(is_valid_builtin_wallpaper_id("local/kurumi-hd.webp"));
+        assert!(!is_valid_builtin_wallpaper_id("local/../secret.png"));
+        assert!(!is_valid_builtin_wallpaper_id("local/evil.svg"));
+        assert!(!is_valid_builtin_wallpaper_id("unknown-id"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ import {
   validateHttpsUrlClient,
   type AppearanceConfig,
   type ColorConfig,
+  type WallpaperItem,
 } from '../appearance'
 import { formatError, useI18n } from '../i18n'
 
@@ -28,6 +29,7 @@ const message = ref('')
 const errorMsg = ref('')
 const newPresetName = ref('')
 const importInput = ref<HTMLInputElement | null>(null)
+const wallpapers = ref<WallpaperItem[]>([])
 
 const cssErrorKey = computed(() => validateCustomCssClient(draft.value.custom_css))
 const urlValid = computed(
@@ -35,6 +37,7 @@ const urlValid = computed(
 )
 const hasActiveBg = computed(
   () =>
+    (draft.value.background.mode === 'builtin' && !!draft.value.background.builtin_id) ||
     (draft.value.background.mode === 'upload' && !!draft.value.background.upload_id) ||
     (draft.value.background.mode === 'url' && !!draft.value.background.url.trim()),
 )
@@ -282,8 +285,26 @@ async function importJson(ev: Event) {
   }
 }
 
+async function loadWallpapers() {
+  try {
+    const r = await fetch('/api/v1/wallpapers')
+    if (r.ok) {
+      wallpapers.value = (await r.json()) as WallpaperItem[]
+    }
+  } catch {
+    wallpapers.value = []
+  }
+}
+
+function selectBuiltinWallpaper(item: WallpaperItem) {
+  draft.value.background.mode = 'builtin'
+  draft.value.background.builtin_id = item.id
+  message.value = t('appearanceWallpaperSelected', { name: lang.value === 'zh' ? item.name_zh : item.name_en })
+}
+
 onMounted(() => {
   void loadFromServer()
+  void loadWallpapers()
 })
 </script>
 
@@ -317,10 +338,34 @@ onMounted(() => {
           {{ t('appearanceBgModeLabel') }}
           <select v-model="draft.background.mode">
             <option value="none">{{ t('appearanceBgModeNone') }}</option>
+            <option value="builtin">{{ t('appearanceBgModeBuiltin') }}</option>
             <option value="upload">{{ t('appearanceBgModeUpload') }}</option>
             <option value="url">{{ t('appearanceBgModeUrl') }}</option>
           </select>
         </label>
+
+        <div class="wallpaper-gallery-block">
+          <div class="wallpaper-gallery-head">
+            <span>{{ t('appearanceWallpaperGalleryTitle') }}</span>
+            <span class="hint">{{ t('appearanceWallpaperGalleryHint') }}</span>
+          </div>
+          <div class="wallpaper-grid">
+            <button
+              v-for="wp in wallpapers"
+              :key="wp.id"
+              type="button"
+              class="wallpaper-tile"
+              :class="{ active: draft.background.mode === 'builtin' && draft.background.builtin_id === wp.id }"
+              @click="selectBuiltinWallpaper(wp)"
+            >
+              <img :src="wp.url" :alt="lang === 'zh' ? wp.name_zh : wp.name_en" loading="lazy" />
+              <div class="wallpaper-tile-meta">
+                <span class="wallpaper-tile-name">{{ lang === 'zh' ? wp.name_zh : wp.name_en }}</span>
+                <span class="wallpaper-tile-tag">{{ wp.source === 'local' ? t('appearanceWallpaperLocalTag') : wp.resolution }}</span>
+              </div>
+            </button>
+          </div>
+        </div>
 
         <div v-if="draft.background.mode === 'upload'" class="stack-sm">
           <label>

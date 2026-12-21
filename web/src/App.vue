@@ -36,7 +36,7 @@ import {
 } from './i18n'
 import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
 import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
-import { alignSanwangSeries } from './chartData'
+import { alignSanwangSeries, buildCarrierSparkPath } from './chartData'
 
 type Tab =
   | 'nodes'
@@ -142,6 +142,7 @@ type Node = {
   last_seen: string | null
   monthly_traffic?: MonthlyTraffic | null
   status?: string
+  sanwang_sparklines?: Record<string, (number | null)[]>
 }
 type AlertSummary = { active_count: number; firing_count: number; acknowledged_count: number }
 type MetricPoint = {
@@ -1519,21 +1520,37 @@ onMounted(() => {
                   </div>
 
                   <div v-if="node.telemetry?.sanwang" class="nc-carriers" @click.stop>
-                    <span class="sw-seg-inline" role="group">
-                      <button type="button" :class="{ active: nodeSwVer(node) === 'v4' }" @click.stop="switchNodeSwVer(node, 'v4')">{{ t('swShortV4') }}</button>
-                      <button type="button" :class="{ active: nodeSwVer(node) === 'v6' }" :disabled="!nodeHasSanwangV6(node)" @click.stop="switchNodeSwVer(node, 'v6')">{{ t('swShortV6') }}</button>
-                    </span>
-                    <div class="nc-carrier-vals">
-                      <template v-if="nodeSwVer(node) === 'v6'">
-                        <span>{{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct_v6) }}</span>
-                        <span>{{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu_v6) }}</span>
-                        <span>{{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm_v6) }}</span>
-                      </template>
-                      <template v-else>
-                        <span>{{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }}</span>
-                        <span>{{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }}</span>
-                        <span>{{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}</span>
-                      </template>
+                    <div class="nc-carriers-head">
+                      <small class="sw-city-tag">{{ t('statusDirection') }}</small>
+                      <span class="sw-seg-inline" role="group">
+                        <button type="button" :class="{ active: nodeSwVer(node) === 'v4' }" @click.stop="switchNodeSwVer(node, 'v4')">{{ t('swShortV4') }}</button>
+                        <button type="button" :class="{ active: nodeSwVer(node) === 'v6' }" :disabled="!nodeHasSanwangV6(node)" @click.stop="switchNodeSwVer(node, 'v6')">{{ t('swShortV6') }}</button>
+                      </span>
+                    </div>
+                    <div class="sw-rows">
+                      <div
+                        v-for="row in [
+                          { k: 'ct', label: t('carrierCt'), stat: nodeSwVer(node) === 'v6' ? node.telemetry.sanwang.ct_v6 : node.telemetry.sanwang.ct, spKey: nodeSwVer(node) === 'v6' ? 'ct_v6' : 'ct' },
+                          { k: 'cu', label: t('carrierCu'), stat: nodeSwVer(node) === 'v6' ? node.telemetry.sanwang.cu_v6 : node.telemetry.sanwang.cu, spKey: nodeSwVer(node) === 'v6' ? 'cu_v6' : 'cu' },
+                          { k: 'cm', label: t('carrierCm'), stat: nodeSwVer(node) === 'v6' ? node.telemetry.sanwang.cm_v6 : node.telemetry.sanwang.cm, spKey: nodeSwVer(node) === 'v6' ? 'cm_v6' : 'cm' },
+                        ]"
+                        :key="'adm-sw-' + row.k + '-' + nodeSwVer(node)"
+                        class="sw-row-item"
+                      >
+                        <span class="sw-row-label"><b>{{ row.label }}</b></span>
+                        <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
+                          <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                          <path
+                            v-if="buildCarrierSparkPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"
+                            :d="buildCarrierSparkPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"
+                            class="sw-spark-line"
+                          />
+                        </svg>
+                        <b class="sw-row-ms">{{ row.stat?.avg_ms != null ? `${Math.round(row.stat.avg_ms)}ms` : '—' }}</b>
+                        <span class="sw-row-loss" :class="(row.stat?.loss_percent ?? 0) > 10 ? 'is-danger' : (row.stat?.loss_percent ?? 0) > 0 ? 'is-warn' : ''">
+                          {{ row.stat ? `${Math.round(row.stat.loss_percent)}%` : '—' }}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </article>

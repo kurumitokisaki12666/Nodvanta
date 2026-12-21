@@ -262,3 +262,39 @@ export function buildSvgAreaPath(
   if (start >= 0) flush(values.length - 1)
   return segs.join(' ')
 }
+
+/**
+ * Builds an SVG `<path d="...">` for a single carrier's real 1-hour latency sparkline.
+ * Breaks across `null` (100% loss) samples; returns `""` when fewer than 2 real samples exist
+ * so the UI draws an honest empty baseline instead of fabricating values.
+ */
+export function buildCarrierSparkPath(
+  values: (number | null)[] | undefined | null,
+  w = 88,
+  h = 18,
+): string {
+  if (!values || values.length < 2) return ''
+  const valid = values.filter((v): v is number => v != null && Number.isFinite(v) && v >= 0)
+  if (valid.length < 2) return ''
+  const minV = Math.min(...valid)
+  const maxV = Math.max(...valid)
+  const span = Math.max(4, maxV - minV)
+  const padY = 2.5
+  const innerH = Math.max(4, h - padY * 2)
+  const n = values.length
+  const cmds: string[] = []
+  let penDown = false
+  for (let i = 0; i < n; i++) {
+    const v = values[i]
+    if (v == null || !Number.isFinite(v) || v < 0) {
+      penDown = false
+      continue
+    }
+    const x = (i / (n - 1)) * w
+    const norm = (v - minV) / span
+    const y = h - padY - norm * innerH
+    cmds.push(`${penDown ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`)
+    penDown = true
+  }
+  return cmds.join(' ')
+}

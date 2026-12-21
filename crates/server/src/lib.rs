@@ -216,6 +216,11 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/public/appearance/background",
             get(appearance::serve_background),
         )
+        .route("/api/v1/wallpapers", get(appearance::list_wallpapers))
+        .route(
+            "/api/v1/wallpapers/local/{filename}",
+            get(appearance::serve_local_wallpaper),
+        )
         .route("/api/v1/public/status", get(status::get_public_status))
         .route(
             "/api/v1/public/nodes/{id}/sparkline",
@@ -1123,43 +1128,45 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
         .await
         .unwrap_or_default();
     let status_map = alerts::load_node_statuses(&state.db).await;
-    let nodes = parsed_rows
-        .into_iter()
-        .map(|(id, metadata, payload, seen)| {
-            let telemetry = payload
-                .map(|value| {
-                    serde_json::from_str(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-                })
-                .transpose()?;
-            let last_seen = seen
-                .map(|value| {
-                    DateTime::parse_from_rfc3339(&value)
-                        .map(|date| date.with_timezone(&Utc))
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-                })
-                .transpose()?;
-            let monthly_traffic = traffic_map.get(&id).cloned();
-            let status = status_map.get(&id).cloned().unwrap_or_else(|| {
-                alerts::evaluate_node_liveness(
-                    alerts::NodeLiveness::Pending,
-                    last_seen.map(|d| d.timestamp()),
-                    now.timestamp(),
-                    alerts::DEFAULT_HEARTBEAT_INTERVAL_SEC,
-                )
-                .0
-                .as_str()
-                .to_owned()
-            });
-            Ok(NodeSnapshot {
-                id,
-                metadata,
-                telemetry,
-                last_seen,
-                monthly_traffic,
-                status,
+    let now_ts = now.timestamp();
+    let mut nodes = Vec::with_capacity(parsed_rows.len());
+    for (id, metadata, payload, seen) in parsed_rows {
+        let telemetry = payload
+            .map(|value| {
+                serde_json::from_str(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
             })
-        })
-        .collect::<Result<Vec<_>, StatusCode>>()?;
+            .transpose()?;
+        let last_seen = seen
+            .map(|value| {
+                DateTime::parse_from_rfc3339(&value)
+                    .map(|date| date.with_timezone(&Utc))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+            })
+            .transpose()?;
+        let monthly_traffic = traffic_map.get(&id).cloned();
+        let status = status_map.get(&id).cloned().unwrap_or_else(|| {
+            alerts::evaluate_node_liveness(
+                alerts::NodeLiveness::Pending,
+                last_seen.map(|d| d.timestamp()),
+                now_ts,
+                alerts::DEFAULT_HEARTBEAT_INTERVAL_SEC,
+            )
+            .0
+            .as_str()
+            .to_owned()
+        });
+        let sanwang_sparklines =
+            status::load_node_sanwang_sparklines_1h(&state.db, &id, now_ts).await;
+        nodes.push(NodeSnapshot {
+            id,
+            metadata,
+            telemetry,
+            last_seen,
+            monthly_traffic,
+            status,
+            sanwang_sparklines,
+        });
+    }
     Ok(Json(nodes))
 }
 

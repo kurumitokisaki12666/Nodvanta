@@ -1,14 +1,25 @@
 import { ref } from 'vue'
 
-export type BgMode = 'none' | 'upload' | 'url'
+export type BgMode = 'none' | 'builtin' | 'upload' | 'url'
 export type BgPosition = 'cover' | 'center' | 'repeat'
 export type DensityMode = 'compact' | 'normal' | 'comfortable'
 export type SanwangDefaultFamily = 'ipv4' | 'ipv6'
+
+export type WallpaperItem = {
+  id: string
+  name_zh: string
+  name_en: string
+  url: string
+  source: 'builtin' | 'local'
+  resolution: string
+  license: string
+}
 
 export type BackgroundConfig = {
   mode: BgMode
   url: string
   upload_id: string | null
+  builtin_id?: string | null
   blur_px: number
   overlay_opacity: number
   position: BgPosition
@@ -66,8 +77,9 @@ export function defaultAppearance(): AppearanceConfig {
       mode: 'none',
       url: '',
       upload_id: null,
-      blur_px: 6,
-      overlay_opacity: 0.78,
+      builtin_id: null,
+      blur_px: 4,
+      overlay_opacity: 0.58,
       position: 'cover',
     },
     colors: {
@@ -79,7 +91,7 @@ export function defaultAppearance(): AppearanceConfig {
     },
     layout: {
       density: 'normal',
-      radius_px: 6,
+      radius_px: 14,
       font_size_px: 13,
       max_width_px: 1360,
     },
@@ -189,6 +201,13 @@ export function resolveBaseTheme(cfg: AppearanceConfig): string {
 }
 
 export function activeBackgroundImageUrl(cfg: AppearanceConfig): string | null {
+  if (cfg.background.mode === 'builtin' && cfg.background.builtin_id) {
+    const bid = cfg.background.builtin_id
+    if (bid.startsWith('local/')) {
+      return `/api/v1/wallpapers/local/${encodeURIComponent(bid.slice('local/'.length))}`
+    }
+    return `/wallpapers/${encodeURIComponent(bid)}.jpg`
+  }
   if (cfg.background.mode === 'upload' && cfg.background.upload_id) {
     return `/api/v1/public/appearance/background?v=${encodeURIComponent(cfg.background.upload_id)}`
   }
@@ -240,9 +259,10 @@ export function applyAppearance(cfg: AppearanceConfig, respectVisitorTheme = fal
 
   // 3. Layout: density, radius, font size, max width
   root.dataset.density = cfg.layout.density || 'normal'
-  const rad = Math.max(0, Math.min(16, Math.round(cfg.layout.radius_px ?? 6)))
-  root.style.setProperty('--radius-sm', `${rad}px`)
-  root.style.setProperty('--radius-md', `${Math.min(20, rad + 2)}px`)
+  const rad = Math.max(0, Math.min(20, Math.round(cfg.layout.radius_px ?? 14)))
+  root.style.setProperty('--radius-sm', `${Math.max(4, rad - 4)}px`)
+  root.style.setProperty('--radius-md', `${rad}px`)
+  root.style.setProperty('--radius-lg', `${Math.min(24, rad + 2)}px`)
   const fs = Math.max(12, Math.min(16, Math.round(cfg.layout.font_size_px ?? 13)))
   root.style.setProperty('--base-font-size', `${fs}px`)
   const mw = Math.max(1040, Math.min(1680, Math.round(cfg.layout.max_width_px ?? 1360)))

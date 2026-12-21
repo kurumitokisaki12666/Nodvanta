@@ -138,6 +138,12 @@ const probeSettings = ref({
   sanwang_ct_v6_target: '240e:1f:1::1',
   sanwang_cu_v6_target: '',
   sanwang_cm_v6_target: '2409:8057:5c00:30::6',
+  sanwang_ct_city: '广州',
+  sanwang_cu_city: '广州',
+  sanwang_cm_city: '广州',
+  sanwang_ct_v6_city: '广州',
+  sanwang_cu_v6_city: '',
+  sanwang_cm_v6_city: '广州',
   sanwang_interval_sec: '60',
   disk_warn_percent: '80',
   disk_danger_percent: '90',
@@ -159,6 +165,19 @@ function selectCityBundle(bundle: SanwangCityBundle) {
   probeSettings.value.sanwang_ct_v6_target = bundle.v6.ct
   probeSettings.value.sanwang_cu_v6_target = bundle.v6.cu
   probeSettings.value.sanwang_cm_v6_target = bundle.v6.cm
+  probeSettings.value.sanwang_ct_city = bundle.metaV4.ct.cityZh
+  probeSettings.value.sanwang_cu_city = bundle.metaV4.cu.cityZh
+  probeSettings.value.sanwang_cm_city = bundle.metaV4.cm.cityZh
+  probeSettings.value.sanwang_ct_v6_city = bundle.metaV6.ct.cityZh
+  probeSettings.value.sanwang_cu_v6_city = bundle.metaV6.cu.cityZh
+  probeSettings.value.sanwang_cm_v6_city = bundle.metaV6.cm.cityZh
+}
+
+function formatTargetCityTag(meta: { ip: string; cityZh: string; cityEn: string; distanceKm: number }): string {
+  if (!meta.ip) return t('sanwangMissingV6Note')
+  const city = lang.value === 'zh' ? meta.cityZh : meta.cityEn
+  const dist = meta.distanceKm > 0 ? `+${meta.distanceKm}km` : t('sanwangSameCityTag')
+  return `${city}(${dist})`
 }
 
 function markCustomIfDiverged() {
@@ -229,6 +248,12 @@ async function loadAll() {
       sanwang_ct_v6_target: settings.value.sanwang_ct_v6_target ?? '240e:1f:1::1',
       sanwang_cu_v6_target: settings.value.sanwang_cu_v6_target ?? '',
       sanwang_cm_v6_target: settings.value.sanwang_cm_v6_target ?? '2409:8057:5c00:30::6',
+      sanwang_ct_city: settings.value.sanwang_ct_city ?? '广州',
+      sanwang_cu_city: settings.value.sanwang_cu_city ?? '广州',
+      sanwang_cm_city: settings.value.sanwang_cm_city ?? '广州',
+      sanwang_ct_v6_city: settings.value.sanwang_ct_v6_city ?? '广州',
+      sanwang_cu_v6_city: settings.value.sanwang_cu_v6_city ?? '',
+      sanwang_cm_v6_city: settings.value.sanwang_cm_v6_city ?? '广州',
       sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
       disk_warn_percent: settings.value.disk_warn_percent || '80',
       disk_danger_percent: settings.value.disk_danger_percent || '90',
@@ -505,8 +530,8 @@ onMounted(() => {
               <span v-if="b.id === 'guangzhou'" class="city-default-badge">{{ t('sanwangCityDefaultTag') }}</span>
             </div>
             <div class="city-bundle-meta">
-              <span>{{ `${t('swShortV4')}: ${b.v4.ct || t('sanwangMissingV6Note')} · ${b.v4.cu || t('sanwangMissingV6Note')} · ${b.v4.cm || t('sanwangMissingV6Note')}` }}</span>
-              <span>{{ `${t('swShortV6')}: ${b.v6.ct || t('sanwangMissingV6Note')} · ${b.v6.cu || t('sanwangMissingV6Note')} · ${b.v6.cm || t('sanwangMissingV6Note')}` }}</span>
+              <span>{{ `${t('swShortV4')}: ${formatTargetCityTag(b.metaV4.ct)} · ${formatTargetCityTag(b.metaV4.cu)} · ${formatTargetCityTag(b.metaV4.cm)}` }}</span>
+              <span>{{ `${t('swShortV6')}: ${formatTargetCityTag(b.metaV6.ct)} · ${formatTargetCityTag(b.metaV6.cu)} · ${formatTargetCityTag(b.metaV6.cm)}` }}</span>
             </div>
           </button>
         </div>

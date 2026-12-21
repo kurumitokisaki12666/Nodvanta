@@ -21,7 +21,7 @@ import {
 } from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
 import { appearanceConfig } from '../appearance'
-import { alignSanwangSeries } from '../chartData'
+import { alignSanwangSeries, buildCarrierSparkPath } from '../chartData'
 
 type PublicTraffic = {
   rx_bytes: number
@@ -52,6 +52,8 @@ type NodeValuation = {
 type PublicSanwangCarrier = {
   avg_ms: number | null
   loss_percent: number
+  city?: string | null
+  sparkline?: (number | null)[]
 }
 
 type PublicSanwang = {
@@ -687,30 +689,6 @@ onUnmounted(() => {
   <main class="status-shell">
     <header class="status-topbar">
       <h1>{{ t('brandName') }}</h1>
-      <div v-if="data" class="overview">
-        <span
-          >{{ t('statusOnline') }}
-          <b>{{ data.summary.online_nodes }}/{{ data.summary.total_nodes }}</b></span
-        >
-        <span
-          >{{ t('avgCpu') }} <b>{{ percent(data.summary.avg_cpu_percent) }}</b></span
-        >
-        <span
-          >{{ t('avgRam') }} <b>{{ percent(data.summary.avg_mem_percent) }}</b></span
-        >
-        <span
-          >{{ t('statusMonthly') }}
-          <b>{{ fmtBytes(data.summary.total_monthly_traffic_bytes, true) }}</b></span
-        >
-        <span v-if="data.summary.remaining_value_by_currency && Object.keys(data.summary.remaining_value_by_currency).length"
-          >{{ t('remainingTotalLabel') }}
-          <b>{{ formatCurrencyMap(data.summary.remaining_value_by_currency) }}</b></span
-        >
-        <span v-if="data.summary.monthly_cost_by_currency && Object.keys(data.summary.monthly_cost_by_currency).length"
-          >{{ t('monthlyCost') }}
-          <b>{{ formatCurrencyMap(data.summary.monthly_cost_by_currency) }}</b></span
-        >
-      </div>
       <nav>
         <button @click="emit('toggleTheme')" :aria-label="t('themeChangeAria', { name: themeLabel })">
           <i></i>{{ themeLabel }}
@@ -911,22 +889,39 @@ onUnmounted(() => {
                   </span>
                 </div>
 
-                <!-- Bottom Three-Carrier Row with Independent v4/v6 + Sparkline -->
+                <!-- Bottom Three-Carrier 3-Row Sparklines with Independent v4/v6 -->
                 <div v-if="vis.show_sanwang" class="nc-carriers" @click.stop>
-                  <span class="sw-seg-inline" role="group">
-                    <button type="button" :class="{ active: nodeVer(n) === 'v4' }" @click.stop="switchNodeVer(n, 'v4')">{{ t('swShortV4') }}</button>
-                    <button type="button" :class="{ active: nodeVer(n) === 'v6' }" :disabled="!nodeHasV6(n)" @click.stop="switchNodeVer(n, 'v6')">{{ t('swShortV6') }}</button>
-                    <small class="sw-city-tag">{{ activeSanwangCityLabel }}</small>
-                  </span>
-                  <div class="nc-carrier-vals">
-                    <span v-for="key in carriers" :key="'cc-' + key + '-' + nodeVer(n)">
-                      <small>{{ carrierName(key) }}</small>
-                      <template v-if="activeCarrier(n, key)">
-                        <b :class="latencyClass(activeCarrier(n, key)?.avg_ms)"> {{ fmtLatency(activeCarrier(n, key)?.avg_ms) }}</b>
-                        <small :class="lossClass(activeCarrier(n, key)?.loss_percent)">/{{ fmtLoss(activeCarrier(n, key)?.loss_percent) }}</small>
-                      </template>
-                      <b v-else> —</b>
+                  <div class="nc-carriers-head">
+                    <small class="sw-city-tag">{{ `${t('statusDirection')} · ${activeSanwangCityLabel} · ${activeSanwangMode}` }}</small>
+                    <span class="sw-seg-inline" role="group">
+                      <button type="button" :class="{ active: nodeVer(n) === 'v4' }" @click.stop="switchNodeVer(n, 'v4')">{{ t('swShortV4') }}</button>
+                      <button type="button" :class="{ active: nodeVer(n) === 'v6' }" :disabled="!nodeHasV6(n)" @click.stop="switchNodeVer(n, 'v6')">{{ t('swShortV6') }}</button>
                     </span>
+                  </div>
+                  <div class="sw-rows">
+                    <div v-for="key in carriers" :key="'cc-' + key + '-' + nodeVer(n)" class="sw-row-item">
+                      <span class="sw-row-label">
+                        <b>{{ carrierName(key) }}</b>
+                        <small v-if="activeCarrier(n, key)?.city" class="sw-row-city">· {{ activeCarrier(n, key)?.city }}</small>
+                      </span>
+                      <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
+                        <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                        <path
+                          v-if="buildCarrierSparkPath(activeCarrier(n, key)?.sparkline, 88, 18)"
+                          :d="buildCarrierSparkPath(activeCarrier(n, key)?.sparkline, 88, 18)"
+                          class="sw-spark-line"
+                          :class="latencyClass(activeCarrier(n, key)?.avg_ms)"
+                        />
+                      </svg>
+                      <template v-if="activeCarrier(n, key)">
+                        <b class="sw-row-ms" :class="latencyClass(activeCarrier(n, key)?.avg_ms)">{{ fmtLatency(activeCarrier(n, key)?.avg_ms) }}</b>
+                        <span class="sw-row-loss" :class="lossClass(activeCarrier(n, key)?.loss_percent)">{{ fmtLoss(activeCarrier(n, key)?.loss_percent) }}</span>
+                      </template>
+                      <template v-else>
+                        <b class="sw-row-ms">—</b>
+                        <span class="sw-row-loss">—</span>
+                      </template>
+                    </div>
                   </div>
                 </div>
               </article>

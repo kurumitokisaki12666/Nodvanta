@@ -9,22 +9,29 @@
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --bg-base: #0a0d14;
-  --surface: rgba(20, 25, 36, 0.78);
-  --surface-solid: #141924;
-  --surface-subtle: rgba(16, 21, 31, 0.68);
-  --surface-hover: rgba(30, 38, 54, 0.86);
-  --input-bg: #0c1018;
+  --bg-base: #0b0f19;
+  --ambient-bg:
+    radial-gradient(960px 560px at 14% -8%, rgba(56, 108, 214, 0.22), transparent 62%),
+    radial-gradient(840px 520px at 88% 8%, rgba(20, 148, 136, 0.16), transparent 60%),
+    radial-gradient(760px 520px at 52% 108%, rgba(124, 58, 237, 0.14), transparent 62%),
+    linear-gradient(160deg, #0b0f19 0%, #101726 52%, #0c1220 100%);
+  --surface: rgba(16, 22, 34, 0.62);
+  --surface-solid: #141b2a;
+  --surface-subtle: rgba(12, 17, 28, 0.56);
+  --surface-hover: rgba(24, 33, 50, 0.74);
+  --input-bg: rgba(10, 14, 24, 0.72);
 
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
 
   /* Fixed semantic metric colors (CPU blue, Mem teal, Disk orange, Traffic purple) */
   --metric-cpu: #3b82f6;
   --metric-mem: #14b8a6;
   --metric-disk: #f97316;
   --metric-net: #a855f7;
-  --glass-blur: 14px;
+  --glass-blur: 18px;
 
   --text-primary: #e6edf3;
   --text-secondary: #b1bac4;
@@ -48,8 +55,9 @@
   --bar-cpu: #3fb950;
   --track-bg: #21262d;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 16px;
   --base-font-size: 13px;
   --content-max-width: 1360px;
   --row-pad-y: 12px;
@@ -71,15 +79,22 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-base: #eef2f7;
-  --surface: rgba(255, 255, 255, 0.82);
+  --bg-base: #e9eff7;
+  --ambient-bg:
+    radial-gradient(960px 560px at 12% -10%, rgba(59, 130, 246, 0.16), transparent 62%),
+    radial-gradient(820px 500px at 88% 12%, rgba(20, 184, 166, 0.14), transparent 60%),
+    radial-gradient(760px 520px at 50% 108%, rgba(168, 85, 247, 0.11), transparent 62%),
+    linear-gradient(160deg, #eef3fa 0%, #e4ecf6 54%, #eaf0f8 100%);
+  --surface: rgba(255, 255, 255, 0.68);
   --surface-solid: #ffffff;
-  --surface-subtle: rgba(244, 247, 251, 0.76);
-  --surface-hover: rgba(235, 241, 248, 0.92);
-  --input-bg: #ffffff;
+  --surface-subtle: rgba(244, 248, 253, 0.64);
+  --surface-hover: rgba(255, 255, 255, 0.84);
+  --input-bg: rgba(255, 255, 255, 0.86);
 
-  --border: rgba(15, 23, 42, 0.10);
-  --border-strong: rgba(15, 23, 42, 0.18);
+  --border: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.22);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
 
   --text-primary: #1f2328;
   --text-secondary: #424a53;
@@ -104,14 +119,19 @@
 /* Kurumi (狂三) theme: same quiet dark base, deep crimson accent ONLY on small elements */
 :root[data-theme="kurumi"] {
   color-scheme: dark;
-  --bg-base: #0d0e12;
-  --surface: #191a21;
-  --surface-subtle: #14151c;
-  --surface-hover: #1a1b23;
-  --input-bg: #0b0c10;
+  --bg-base: #0d0c12;
+  --ambient-bg:
+    radial-gradient(900px 520px at 18% -10%, rgba(201, 42, 74, 0.22), transparent 60%),
+    radial-gradient(760px 480px at 86% 14%, rgba(124, 34, 68, 0.16), transparent 60%),
+    linear-gradient(160deg, #0d0c12 0%, #14101a 55%, #0e0c14 100%);
+  --surface: rgba(22, 18, 28, 0.64);
+  --surface-solid: #181420;
+  --surface-subtle: rgba(16, 13, 22, 0.58);
+  --surface-hover: rgba(30, 24, 38, 0.76);
+  --input-bg: rgba(11, 10, 15, 0.74);
 
-  --border: #24232c;
-  --border-strong: #353240;
+  --border: rgba(255, 210, 220, 0.11);
+  --border-strong: rgba(225, 86, 118, 0.34);
 
   --text-primary: #ebe7ea;
   --text-secondary: #b7afb6;

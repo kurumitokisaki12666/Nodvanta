@@ -301,6 +301,8 @@ pub struct NodeSnapshot {
     pub monthly_traffic: Option<MonthlyTrafficSummary>,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub sanwang_sparklines: std::collections::BTreeMap<String, Vec<Option<f64>>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

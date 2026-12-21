@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.8 - 2026-12-21
+- Frosted Glassmorphism Polish & Built-in HD Anime Wallpaper Gallery (`毛玻璃质感补完与内置高清图库`):
+  - Add 6 embedded original 1920×1080 dark anime-scenery wallpapers (`crimson-clockwork`, `midnight-shrine`, `tokyo-rain`, `sakura-eclipse`, `starlit-observatory`, `obsidian-aurora`, OFF by default) plus local `NODVANTA_WALLPAPERS_DIR` (`wallpapers/`) auto-scan framework (`GET /api/v1/wallpapers`, `GET /api/v1/wallpapers/local/{filename}`) with strict path-traversal & real-image validation.
+  - Upgrade default neutral dark/light ambient mesh backdrop so frosted glass cards (`rgba(16,22,34,0.62)`, `18px` blur, top inner highlight, default `14px` radius via `0016` migration, subtle hover lift) have depth out of the box even without a wallpaper.
+  - Remove duplicate top overview numbers from `/status` header so summary appears once in the compact 6-card KPI row with qualitative health rating.
+  - Upgrade `/status` and Admin node cards to equal-height full-content cards with 6px semantic metric bars and a dedicated **3-row Three-Carrier Sparkline** block (`电信/联通/移动`, each showing actual target city + real 1-hour latency SVG sparkline + colored ms + colored loss %, with per-node `v4/v6` toggle).
+- 19 Nearby Cross-City Three-Carrier Clusters (`≤150km 近城跨城三网城市群套餐`):
+  - Upgrade existing 14 bundles with verified `≤150km` nearby cross-city fills (e.g. `沪苏` v6 CT via Suzhou +85km, `津京` v6 CT/CU via Beijing +110km, `成德绵` full v4+v6, `长株潭`/`西咸` full v4) and add 5 new clusters (`苏锡常`, `合芜`, `济淄泰`, `沈抚鞍`, `厦漳泉`), all double-verified via RIPEstat ASN + overseas ICMP/ICMPv6; document full table & excluded candidates in `docs/sanwang-clusters.md`.
+
 ## 1.0.7 - 2026-12-21
 - Full Glassmorphism Card-Grid UI Upgrade (`毛玻璃卡片制全站视觉升级`):
   - Upgrade both `/status` and Admin fleet to a default dark/light glassmorphism card grid (3–4 columns on desktop, 1 column on mobile) with 2×2 fixed-semantic metric tiles (CPU Blue, Memory Teal, Disk Orange, Traffic Purple), offline full-card tinting, 6-card top KPI bar with qualitative health rating, filter pills with real counts (`全部`/`在线`/`离线`/`高负载`/`即将到期`/group), card/list view toggle, and inline 2-column chart expansion below each card.
