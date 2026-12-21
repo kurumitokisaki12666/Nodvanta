@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.5 - 2026-12-21
+- Multi-Series Chart Alignment & Null-Gap Fix (`修复三网曲线锯齿与图例假 0ms`):
+  - Extract shared chart data pipeline (`web/src/chartData.ts`) used by both `/status` and Admin fleet detail charts: cluster staggered carrier probe timestamps (CT/CU/CM offset by several seconds, even across minute boundaries) into unified probe rounds instead of taking a raw timestamp union with missing values coerced to `0`.
+  - Preserve `null` latency on 100% packet loss (`avg_ms: null, loss_percent: 100`) so latency lines break cleanly while loss lines remain at `100%` (never dropping to `0ms`); render isolated single points as dots.
+  - Update chart legends to display each series' latest non-null finite value (or `—` when absent) instead of `0ms`; keep missing values as `null` across Network, Disk I/O, Memory, and Disk multi-series charts.
+  - Add frontend unit tests (`web/src/chartData.test.ts`, wired into CI `npm test`) covering staggered carrier alignment, 100%-loss broken latency paths, latest non-null legends, and pixel-budget downsampling.
+- Responsive Full-Fit Charts Without Horizontal Scroll (`修复图表横向滚动溢出`):
+  - Add `ResizeObserver` width tracking in `MetricChart.vue` so SVGs render 100% inside their container width with adaptive X-axis ticks (`HH:mm` / `MM-DD HH:mm`) and pixel-budget downsampling on dense datasets (no wide canvas stretching).
+  - Constrain Admin inline `.admin-expand-inner` via `.table-wrap { container-type: inline-size }` + `position: sticky; left: 0; width: min(100%, 100cqw)` so 2-column desktop and 1-column mobile charts fit in one screen without horizontal dragging.
+- Version Unification: Align version to `1.0.5` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.4 - 2026-12-21
 - Inline Multi-Node Expansion & 2-Column Charts (`行内多开展开 + 桌面两列图表`):
   - Revert the v1.0.3 right-side drawer in favor of smooth inline expansion (`240ms` `grid-template-rows`, `prefers-reduced-motion` safe) directly below each node row on both `/status` and Admin fleet table.

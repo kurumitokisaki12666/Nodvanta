@@ -421,6 +421,7 @@ h1 em {
 .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  container-type: inline-size;
 }
 
 table {
@@ -689,13 +690,16 @@ td small {
   background: var(--surface);
   border-radius: var(--radius-md);
   padding: 14px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .chart-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   flex-wrap: wrap;
   margin-bottom: 8px;
   font-size: 13px;
@@ -703,7 +707,8 @@ td small {
 
 .chart-legend {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   font: 400 11px var(--font-mono);
   color: var(--text-muted);
 }
@@ -720,9 +725,16 @@ td small {
   color: var(--text-primary);
 }
 
+.chart-canvas-wrap {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .chart-svg {
   width: 100%;
-  height: auto;
+  height: 150px;
   display: block;
 }
 
@@ -1185,6 +1197,11 @@ td small {
   overflow: hidden;
 }
 .admin-expand-inner {
+  position: sticky;
+  left: 0;
+  width: min(100%, 100cqw);
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;

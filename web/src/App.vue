@@ -33,6 +33,7 @@ import {
 } from './i18n'
 import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
 import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
+import { alignSanwangSeries } from './chartData'
 
 type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'appearance' | 'security' | 'backup'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
@@ -321,14 +322,14 @@ function buildAdminNodeCharts(id: string) {
   const ctArr = useV6 ? (s?.ct_v6 ?? []) : (s?.ct ?? [])
   const cuArr = useV6 ? (s?.cu_v6 ?? []) : (s?.cu ?? [])
   const cmArr = useV6 ? (s?.cm_v6 ?? []) : (s?.cm ?? [])
-  const swTsSet = new Set<number>()
-  for (const p of [...ctArr, ...cuArr, ...cmArr]) swTsSet.add(p.ts)
-  const swTimestamps = Array.from(swTsSet).sort((a, b) => a - b)
-  const pickSw = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
-    const map = new Map<number, number>()
-    for (const p of arr) map.set(p.ts, key === 'avg_ms' ? (p.avg_ms ?? 0) : p.loss_percent)
-    return swTimestamps.map(ts => map.get(ts) ?? 0)
-  }
+  const alignedSw = alignSanwangSeries(ctArr, cuArr, cmArr, {
+    ctMs: t('carrierCtMs'),
+    cuMs: t('carrierCuMs'),
+    cmMs: t('carrierCmMs'),
+    ctLoss: t('carrierCtLoss'),
+    cuLoss: t('carrierCuLoss'),
+    cmLoss: t('carrierCmLoss'),
+  })
   return {
     timestamps,
     cpu: [{ label: t('chartCpuUsageSeries'), color: '#83e5c0', values: pts.map(p => p.cpu_percent) }],
@@ -336,7 +337,7 @@ function buildAdminNodeCharts(id: string) {
       {
         label: t('chartMemUsageSeries'),
         color: '#6bb8ff',
-        values: pts.map(p => (p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : 0)),
+        values: pts.map(p => (p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : null)),
       },
     ],
     net: [
@@ -344,27 +345,19 @@ function buildAdminNodeCharts(id: string) {
       { label: t('chartNetTxSeries'), color: '#c49bff', values: pts.map(p => p.net_tx_bps) },
     ],
     io: [
-      { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: pts.map(p => p.io_read) },
-      { label: t('chartDiskWriteSeries'), color: 'var(--text-secondary)', values: pts.map(p => p.io_write) },
+      { label: t('chartDiskReadSeries'), color: 'var(--accent)', values: pts.map(p => p.io_read ?? null) },
+      { label: t('chartDiskWriteSeries'), color: 'var(--text-secondary)', values: pts.map(p => p.io_write ?? null) },
     ],
     disk: [
       {
         label: t('chartDiskUsageSeries'),
         color: '#f2b880',
-        values: pts.map(p => (p.disk_total_bytes > 0 ? (p.disk_used_bytes / p.disk_total_bytes) * 100 : 0)),
+        values: pts.map(p => (p.disk_total_bytes > 0 ? (p.disk_used_bytes / p.disk_total_bytes) * 100 : null)),
       },
     ],
-    swTimestamps,
-    swLatency: [
-      { label: t('carrierCtMs'), color: '#22c55e', values: pickSw(ctArr, 'avg_ms') },
-      { label: t('carrierCuMs'), color: '#60a5fa', values: pickSw(cuArr, 'avg_ms') },
-      { label: t('carrierCmMs'), color: '#f59e0b', values: pickSw(cmArr, 'avg_ms') },
-    ],
-    swLoss: [
-      { label: t('carrierCtLoss'), color: '#22c55e', values: pickSw(ctArr, 'loss_percent') },
-      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickSw(cuArr, 'loss_percent') },
-      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickSw(cmArr, 'loss_percent') },
-    ],
+    swTimestamps: alignedSw.timestamps,
+    swLatency: alignedSw.latencySeries,
+    swLoss: alignedSw.lossSeries,
   }
 }
 

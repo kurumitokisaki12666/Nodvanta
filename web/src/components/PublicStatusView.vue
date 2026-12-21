@@ -20,6 +20,7 @@ import {
 } from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
 import { appearanceConfig } from '../appearance'
+import { alignSanwangSeries } from '../chartData'
 
 type PublicTraffic = {
   rx_bytes: number
@@ -492,30 +493,14 @@ function buildSanwangChart(series: SanwangSeries | undefined, ver: SanwangIpVer 
   const ctArr = useV6 ? (series.ct_v6 ?? []) : series.ct
   const cuArr = useV6 ? (series.cu_v6 ?? []) : series.cu
   const cmArr = useV6 ? (series.cm_v6 ?? []) : series.cm
-  const tsSet = new Set<number>()
-  for (const p of [...ctArr, ...cuArr, ...cmArr]) tsSet.add(p.ts)
-  const timestamps = Array.from(tsSet).sort((a, b) => a - b)
-  const pickVal = (arr: SanwangPoint[], key: 'avg_ms' | 'loss_percent') => {
-    const map = new Map<number, number | null>()
-    for (const p of arr) {
-      const v = key === 'avg_ms' ? p.avg_ms : p.loss_percent
-      map.set(p.ts, v)
-    }
-    return timestamps.map((t) => map.get(t) ?? null)
-  }
-  return {
-    timestamps,
-    latencySeries: [
-      { label: t('carrierCtMs'), color: '#22c55e', values: pickVal(ctArr, 'avg_ms') },
-      { label: t('carrierCuMs'), color: '#60a5fa', values: pickVal(cuArr, 'avg_ms') },
-      { label: t('carrierCmMs'), color: '#f59e0b', values: pickVal(cmArr, 'avg_ms') },
-    ],
-    lossSeries: [
-      { label: t('carrierCtLoss'), color: '#22c55e', values: pickVal(ctArr, 'loss_percent') },
-      { label: t('carrierCuLoss'), color: '#60a5fa', values: pickVal(cuArr, 'loss_percent') },
-      { label: t('carrierCmLoss'), color: '#f59e0b', values: pickVal(cmArr, 'loss_percent') },
-    ],
-  }
+  return alignSanwangSeries(ctArr, cuArr, cmArr, {
+    ctMs: t('carrierCtMs'),
+    cuMs: t('carrierCuMs'),
+    cmMs: t('carrierCmMs'),
+    ctLoss: t('carrierCtLoss'),
+    cuLoss: t('carrierCuLoss'),
+    cmLoss: t('carrierCmLoss'),
+  })
 }
 
 const fmtMsVal = (v: number) => `${Math.round(v)} ms`

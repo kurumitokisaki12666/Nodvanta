@@ -1,11 +1,12 @@
 {
   "name": "nodvanta-web",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test scripts/chartData.test.ts",
     "check:i18n": "node scripts/check-i18n.mjs",
     "build": "node scripts/check-i18n.mjs && vue-tsc -b && vite build",
     "preview": "vite preview"

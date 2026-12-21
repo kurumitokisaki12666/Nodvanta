@@ -28,9 +28,9 @@ const zh = {
   copy: '复制',
   copied: '已复制到剪贴板。',
   clipboardUnavailable: '无法访问剪贴板，请手动选中复制。',
-  footerAdmin: '© 2026 Nodvanta v1.0.4',
+  footerAdmin: '© 2026 Nodvanta v1.0.5',
   footerSessionConnected: '安全会话 · 接口已连接',
-  footerStatusVersion: 'Nodvanta v1.0.4',
+  footerStatusVersion: 'Nodvanta v1.0.5',
 
   // Auth / Login
   loginHint: '登录以管理服务器探针、检测任务与告警规则。',
@@ -846,9 +846,9 @@ const en: Record<MessageKey, string> = {
   copy: 'Copy',
   copied: 'Copied to clipboard.',
   clipboardUnavailable: 'Clipboard access is unavailable; select and copy manually.',
-  footerAdmin: '© 2026 Nodvanta v1.0.4',
+  footerAdmin: '© 2026 Nodvanta v1.0.5',
   footerSessionConnected: 'SECURE SESSION · API CONNECTED',
-  footerStatusVersion: 'Nodvanta v1.0.4',
+  footerStatusVersion: 'Nodvanta v1.0.5',
 
   loginHint: 'Sign in to manage registered probes, service checks, and alert rules.',
   username: 'Username',

@@ -25,6 +25,9 @@ jobs:
       - name: Check i18n parity and hardcoded template text
         working-directory: web
         run: npm run check:i18n
+      - name: Run frontend unit tests
+        working-directory: web
+        run: npm test
       - name: Typecheck
         working-directory: web
         run: npx vue-tsc --noEmit
