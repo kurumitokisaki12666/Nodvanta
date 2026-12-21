@@ -117,54 +117,178 @@ pub fn run_route_trace(target: &str) -> RouteTracePayload {
         ]
     };
 
+    // Fallback chain: mtr -> traceroute -> traceroute6 (or tracert on Windows) -> built-in UDP TTL probe
+    let mut last_err: Option<String> = None;
     for (bin, args) in candidates {
         match Command::new(bin).args(&args).output() {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out.stdout).to_string();
                 let hops = parse_trace_output(&text);
-                return RouteTracePayload {
-                    target: trimmed.to_owned(),
-                    tool: bin.to_owned(),
-                    hops,
-                    route_type: String::new(),
-                    route_evidence: String::new(),
-                    error: if out.status.success() {
-                        None
-                    } else {
-                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                        if stderr.is_empty() {
+                if !hops.is_empty() || out.status.success() {
+                    return RouteTracePayload {
+                        target: trimmed.to_owned(),
+                        tool: bin.to_owned(),
+                        hops,
+                        route_type: String::new(),
+                        route_evidence: String::new(),
+                        error: if out.status.success() {
                             None
                         } else {
-                            Some(stderr)
-                        }
-                    },
-                    tested_at: Utc::now(),
-                };
+                            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                            if stderr.is_empty() {
+                                None
+                            } else {
+                                Some(stderr)
+                            }
+                        },
+                        tested_at: Utc::now(),
+                    };
+                }
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                last_err = Some(if stderr.is_empty() {
+                    format!("{bin} returned empty output")
+                } else {
+                    format!("{bin}: {stderr}")
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                return RouteTracePayload {
-                    target: trimmed.to_owned(),
-                    tool: bin.to_owned(),
-                    hops: Vec::new(),
-                    route_type: String::new(),
-                    route_evidence: String::new(),
-                    error: Some(format!("failed to execute {bin}: {e}")),
-                    tested_at: Utc::now(),
-                };
+                last_err = Some(format!("failed to execute {bin}: {e}"));
+                continue;
             }
         }
     }
 
-    RouteTracePayload {
-        target: trimmed.to_owned(),
-        tool: "none".to_owned(),
-        hops: Vec::new(),
-        route_type: String::new(),
-        route_evidence: String::new(),
-        error: Some("mtr/traceroute not installed on node".to_owned()),
-        tested_at: Utc::now(),
+    // Pure-Rust built-in UDP TTL-stepping fallback (works without mtr/traceroute if raw ICMP recv is allowed)
+    match builtin_udp_trace(trimmed, is_v6) {
+        Ok(hops) if !hops.is_empty() => RouteTracePayload {
+            target: trimmed.to_owned(),
+            tool: "builtin-udp".to_owned(),
+            hops,
+            route_type: String::new(),
+            route_evidence: String::new(),
+            error: None,
+            tested_at: Utc::now(),
+        },
+        Ok(_) => RouteTracePayload {
+            target: trimmed.to_owned(),
+            tool: "builtin-udp".to_owned(),
+            hops: Vec::new(),
+            route_type: String::new(),
+            route_evidence: String::new(),
+            error: Some(format!(
+                "no hops captured ({}); install mtr/traceroute: apt install -y mtr-tiny traceroute",
+                last_err.unwrap_or_else(|| "builtin-udp empty".to_owned())
+            )),
+            tested_at: Utc::now(),
+        },
+        Err(udp_err) => RouteTracePayload {
+            target: trimmed.to_owned(),
+            tool: "none".to_owned(),
+            hops: Vec::new(),
+            route_type: String::new(),
+            route_evidence: String::new(),
+            error: Some(format!(
+                "route trace unavailable ({}; udp fallback: {udp_err}). Install: apt install -y mtr-tiny traceroute (or apk add mtr traceroute)",
+                last_err.unwrap_or_else(|| "mtr/traceroute not installed".to_owned())
+            )),
+            tested_at: Utc::now(),
+        },
     }
+}
+
+/// Built-in UDP TTL-stepping route probe fallback.
+/// Sends UDP datagrams with TTL 1..=16 to high ports (33434+ttl) and captures
+/// ICMP Time Exceeded / Destination Unreachable replies via raw ICMP socket.
+fn builtin_udp_trace(target: &str, is_v6: bool) -> std::result::Result<Vec<RouteHop>, String> {
+    use std::mem::MaybeUninit;
+    use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::time::Instant;
+
+    let dst_ip: IpAddr = if let Ok(ip) = target.parse::<IpAddr>() {
+        ip
+    } else {
+        (target, 33434)
+            .to_socket_addrs()
+            .map_err(|e| format!("dns failed: {e}"))?
+            .find(|a| a.is_ipv6() == is_v6)
+            .map(|a| a.ip())
+            .ok_or_else(|| "no matching address family".to_owned())?
+    };
+
+    if dst_ip.is_ipv6() {
+        return Err("builtin UDP trace supports IPv4 only; install traceroute/mtr".to_owned());
+    }
+    let IpAddr::V4(target_v4) = dst_ip else {
+        return Err("invalid IPv4 address".to_owned());
+    };
+
+    let icmp_sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::RAW,
+        Some(socket2::Protocol::ICMPV4),
+    )
+    .map_err(|e| format!("raw ICMP socket unavailable ({e}; requires CAP_NET_RAW)"))?;
+    icmp_sock
+        .set_read_timeout(Some(Duration::from_millis(900)))
+        .map_err(|e| format!("set_read_timeout failed: {e}"))?;
+
+    let udp = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("udp bind failed: {e}"))?;
+    let mut hops = Vec::new();
+    let mut recv_buf = [MaybeUninit::<u8>::uninit(); 512];
+
+    for ttl in 1u32..=16 {
+        let _ = udp.set_ttl(ttl);
+        let dst = SocketAddr::new(IpAddr::V4(target_v4), 33434 + ttl as u16);
+        let started = Instant::now();
+        let _ = udp.send_to(b"NODVANTA", dst);
+
+        let mut found_ip: Option<String> = None;
+        let mut rtt_ms: Option<f64> = None;
+        let deadline = started + Duration::from_millis(900);
+        while Instant::now() < deadline {
+            match icmp_sock.recv_from(&mut recv_buf) {
+                Ok((n, from)) => {
+                    if n < 28 {
+                        continue;
+                    }
+                    let raw =
+                        unsafe { std::slice::from_raw_parts(recv_buf.as_ptr() as *const u8, n) };
+                    let ihl = ((raw[0] & 0x0f) as usize) * 4;
+                    if raw.len() < ihl + 8 {
+                        continue;
+                    }
+                    let icmp_type = raw[ihl];
+                    // 11 = Time Exceeded, 3 = Destination Unreachable (port unreachable at destination)
+                    if icmp_type == 11 || icmp_type == 3 {
+                        if let Some(addr) = from.as_socket_ipv4() {
+                            found_ip = Some(addr.ip().to_string());
+                            rtt_ms =
+                                Some((started.elapsed().as_secs_f64() * 10000.0).round() / 10.0);
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let ip_str = found_ip.unwrap_or_else(|| "*".to_owned());
+        let reached = ip_str == target_v4.to_string();
+        hops.push(RouteHop {
+            hop: ttl as u8,
+            ip: ip_str,
+            rtt_ms,
+            asn: None,
+            org: None,
+            carrier: None,
+        });
+        if reached {
+            break;
+        }
+    }
+
+    Ok(hops)
 }
 
 pub fn parse_trace_output(raw: &str) -> Vec<RouteHop> {

@@ -64,6 +64,12 @@ pub struct PublicSanwangCarrier {
     #[serde(default)]
     pub city: Option<String>,
     #[serde(default)]
+    pub distance_km: Option<u32>,
+    #[serde(default)]
+    pub rolling_loss_5m_percent: Option<f64>,
+    #[serde(default)]
+    pub rolling_samples_5m: usize,
+    #[serde(default)]
     pub sparkline: Vec<Option<f64>>,
 }
 
@@ -568,6 +574,67 @@ pub(crate) async fn load_node_sanwang_sparklines_1h(
     grouped
 }
 
+/// Computes true 5-minute rolling loss percentage and sample count per carrier from `node_sanwang_raw`.
+pub(crate) async fn load_node_sanwang_rolling_5m(
+    db: &SqlitePool,
+    node_id: &str,
+    now_ts: i64,
+) -> BTreeMap<String, nodvanta_common::RollingLossStat> {
+    let since = now_ts - 300;
+    let rows = sqlx::query_as::<_, (String, f64)>(
+        "SELECT carrier, loss_percent FROM node_sanwang_raw
+         WHERE node_id = ? AND ts >= ?
+         ORDER BY ts ASC",
+    )
+    .bind(node_id)
+    .bind(since)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut sums: BTreeMap<String, (f64, usize)> = BTreeMap::new();
+    for (carrier, loss) in rows {
+        if loss.is_finite() {
+            let entry = sums.entry(carrier).or_insert((0.0, 0));
+            entry.0 += loss;
+            entry.1 += 1;
+        }
+    }
+    sums.into_iter()
+        .map(|(k, (sum, cnt))| {
+            (
+                k,
+                nodvanta_common::RollingLossStat {
+                    loss_percent: ((sum / cnt as f64) * 10.0).round() / 10.0,
+                    samples: cnt,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Loads actual per-carrier city name and straight-line distance (km) from settings.
+pub(crate) async fn load_sanwang_city_meta_map(
+    db: &SqlitePool,
+) -> BTreeMap<String, nodvanta_common::CarrierCityMeta> {
+    let mut map = BTreeMap::new();
+    for carrier in ["ct", "cu", "cm", "ct_v6", "cu_v6", "cm_v6"] {
+        let city = read_string_setting(db, &format!("sanwang_{carrier}_city"), "").await;
+        let dist_raw = read_string_setting(db, &format!("sanwang_{carrier}_dist_km"), "0").await;
+        let dist = dist_raw.trim().parse::<u32>().unwrap_or(0);
+        if !city.is_empty() {
+            map.insert(
+                carrier.to_owned(),
+                nodvanta_common::CarrierCityMeta {
+                    city,
+                    distance_km: dist,
+                },
+            );
+        }
+    }
+    map
+}
+
 // UTC hours with at least one heartbeat. Empty days have unknown availability.
 async fn daily_coverage(
     db: &SqlitePool,
@@ -734,6 +801,7 @@ pub async fn get_public_status(
     let traffic_map = metrics::load_monthly_traffic_map(&state.db, &meta_pairs, now)
         .await
         .unwrap_or_default();
+    let sw_city_meta = load_sanwang_city_meta_map(&state.db).await;
 
     let mut nodes = Vec::with_capacity(public_rows.len());
     let mut online_nodes = 0usize;
@@ -909,53 +977,30 @@ pub async fn get_public_status(
 
         let sanwang = if show_sanwang {
             let sw_sparks = load_node_sanwang_sparklines_1h(&state.db, &id, now_ts).await;
-            let ct_city = read_string_setting(&state.db, "sanwang_ct_city", "").await;
-            let cu_city = read_string_setting(&state.db, "sanwang_cu_city", "").await;
-            let cm_city = read_string_setting(&state.db, "sanwang_cm_city", "").await;
-            let ct_v6_city = read_string_setting(&state.db, "sanwang_ct_v6_city", "").await;
-            let cu_v6_city = read_string_setting(&state.db, "sanwang_cu_v6_city", "").await;
-            let cm_v6_city = read_string_setting(&state.db, "sanwang_cm_v6_city", "").await;
-            let non_empty = |s: String| if s.is_empty() { None } else { Some(s) };
+            let sw_roll = load_node_sanwang_rolling_5m(&state.db, &id, now_ts).await;
+            let mk = |key: &str, c: &nodvanta_common::SanwangCarrierStat| {
+                let meta = sw_city_meta.get(key);
+                let roll = sw_roll.get(key);
+                PublicSanwangCarrier {
+                    avg_ms: c.avg_ms,
+                    loss_percent: c.loss_percent,
+                    city: meta.map(|m| m.city.clone()),
+                    distance_km: meta.map(|m| m.distance_km),
+                    rolling_loss_5m_percent: roll.map(|r| r.loss_percent),
+                    rolling_samples_5m: roll.map(|r| r.samples).unwrap_or(0),
+                    sparkline: sw_sparks.get(key).cloned().unwrap_or_default(),
+                }
+            };
             telemetry
                 .as_ref()
                 .and_then(|t| t.sanwang.as_ref())
                 .map(|sw| PublicSanwang {
-                    ct: sw.ct.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(ct_city.clone()),
-                        sparkline: sw_sparks.get("ct").cloned().unwrap_or_default(),
-                    }),
-                    cu: sw.cu.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(cu_city.clone()),
-                        sparkline: sw_sparks.get("cu").cloned().unwrap_or_default(),
-                    }),
-                    cm: sw.cm.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(cm_city.clone()),
-                        sparkline: sw_sparks.get("cm").cloned().unwrap_or_default(),
-                    }),
-                    ct_v6: sw.ct_v6.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(ct_v6_city.clone()),
-                        sparkline: sw_sparks.get("ct_v6").cloned().unwrap_or_default(),
-                    }),
-                    cu_v6: sw.cu_v6.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(cu_v6_city.clone()),
-                        sparkline: sw_sparks.get("cu_v6").cloned().unwrap_or_default(),
-                    }),
-                    cm_v6: sw.cm_v6.as_ref().map(|c| PublicSanwangCarrier {
-                        avg_ms: c.avg_ms,
-                        loss_percent: c.loss_percent,
-                        city: non_empty(cm_v6_city.clone()),
-                        sparkline: sw_sparks.get("cm_v6").cloned().unwrap_or_default(),
-                    }),
+                    ct: sw.ct.as_ref().map(|c| mk("ct", c)),
+                    cu: sw.cu.as_ref().map(|c| mk("cu", c)),
+                    cm: sw.cm.as_ref().map(|c| mk("cm", c)),
+                    ct_v6: sw.ct_v6.as_ref().map(|c| mk("ct_v6", c)),
+                    cu_v6: sw.cu_v6.as_ref().map(|c| mk("cu_v6", c)),
+                    cm_v6: sw.cm_v6.as_ref().map(|c| mk("cm_v6", c)),
                     mode: sw.mode.clone(),
                     available: sw.available,
                     v6_available: sw.v6_available,

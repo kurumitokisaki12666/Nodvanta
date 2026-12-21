@@ -117,6 +117,46 @@ async function loadAll() {
   }
 }
 
+const showDefaultsPreview = ref(false)
+const defaultRuleOptions = ref([
+  { key: 'offline', selected: true, labelKey: 'defaultRuleOffline' as const, name: '节点离线告警', metric: 'offline', threshold: 0, duration_sec: 180, cooldown_sec: 300 },
+  { key: 'expiry', selected: true, labelKey: 'defaultRuleExpiry' as const, name: '到期 7 天提醒', metric: 'expiry_soon', threshold: 7, duration_sec: 0, cooldown_sec: 86400 },
+  { key: 'sanwang_loss', selected: true, labelKey: 'defaultRuleSanwangLoss' as const, name: '三网滚动丢包 > 10%', metric: 'sanwang_any_loss', threshold: 10, duration_sec: 180, cooldown_sec: 600 },
+  { key: 'disk_90', selected: true, labelKey: 'defaultRuleDisk90' as const, name: '磁盘占用 ≥ 90%', metric: 'disk_high', threshold: 90, duration_sec: 60, cooldown_sec: 600 },
+  { key: 'disk_fc', selected: true, labelKey: 'defaultRuleDiskForecast' as const, name: '磁盘预计 ≤ 14 天写满', metric: 'disk_forecast_days', threshold: 14, duration_sec: 0, cooldown_sec: 86400 },
+])
+
+async function createSelectedDefaultRules() {
+  const picked = defaultRuleOptions.value.filter((o) => o.selected)
+  if (!picked.length) return
+  err.value = ''
+  msg.value = ''
+  try {
+    let created = 0
+    for (const item of picked) {
+      await props.request('/api/v1/alerts/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: item.name,
+          metric: item.metric,
+          node_id: null,
+          threshold: item.threshold,
+          duration_sec: item.duration_sec,
+          cooldown_sec: item.cooldown_sec,
+          enabled: true,
+        }),
+      })
+      created += 1
+    }
+    showDefaultsPreview.value = false
+    msg.value = t('defaultRulesCreatedMsg', { n: created })
+    await loadAll()
+    emit('changed')
+  } catch (e) {
+    err.value = formatError(lang.value, e)
+  }
+}
+
 async function createRule() {
   err.value = ''
   msg.value = ''
@@ -327,6 +367,7 @@ onMounted(() => {
             <option value="cpu_high">{{ t('metricCpuHigh') }}</option>
             <option value="memory_high">{{ t('metricMemHigh') }}</option>
             <option value="disk_high">{{ t('metricDiskHigh') }}</option>
+            <option value="disk_forecast_days">{{ t('metricDiskForecast') }}</option>
             <option value="traffic_quota">{{ t('metricTrafficQuota') }}</option>
             <option value="expiry_soon">{{ t('metricExpirySoon') }}</option>
             <option value="ip_change">{{ t('metricIpChange') }}</option>
@@ -351,8 +392,27 @@ onMounted(() => {
         <label>{{ t('ruleDurationLabel') }}<input v-model.number="ruleForm.duration_sec" type="number" min="0" /></label>
         <label>{{ t('ruleCooldownLabel') }}<input v-model.number="ruleForm.cooldown_sec" type="number" min="0" /></label>
       </div>
-      <button class="add">{{ t('createRuleBtn') }}</button>
+      <div class="policy-row" style="margin-top: 8px">
+        <button class="add">{{ t('createRuleBtn') }}</button>
+        <button type="button" class="nav-pill" @click="showDefaultsPreview = !showDefaultsPreview">{{ t('defaultRulesBtn') }}</button>
+      </div>
     </form>
+
+    <div v-if="showDefaultsPreview" class="panel panel-body" style="margin-top: 12px; border-color: var(--accent-border)">
+      <strong>{{ t('defaultRulesPreviewTitle') }}</strong>
+      <div class="stack-sm" style="margin: 10px 0">
+        <label v-for="item in defaultRuleOptions" :key="item.key" class="check">
+          <input v-model="item.selected" type="checkbox" />
+          {{ t(item.labelKey) }}
+        </label>
+      </div>
+      <div class="policy-row">
+        <button type="button" class="add" :disabled="!defaultRuleOptions.some(o => o.selected)" @click="createSelectedDefaultRules">
+          {{ t('defaultRulesConfirmBtn', { n: defaultRuleOptions.filter(o => o.selected).length }) }}
+        </button>
+        <button type="button" class="mini" @click="showDefaultsPreview = false">{{ t('defaultRulesCancelBtn') }}</button>
+      </div>
+    </div>
 
     <div v-if="rules.length" class="table-wrap" style="margin-top: 16px">
       <table>

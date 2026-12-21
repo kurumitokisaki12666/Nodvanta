@@ -291,6 +291,26 @@ pub struct Telemetry {
     pub sanwang: Option<SanwangTelemetry>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DiskForecast {
+    pub growth_bytes_per_day: f64,
+    pub days_until_full: Option<i64>,
+    pub projected_full_date: Option<String>,
+    pub sample_days: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RollingLossStat {
+    pub loss_percent: f64,
+    pub samples: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CarrierCityMeta {
+    pub city: String,
+    pub distance_km: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeSnapshot {
     pub id: String,
@@ -303,6 +323,12 @@ pub struct NodeSnapshot {
     pub status: String,
     #[serde(default)]
     pub sanwang_sparklines: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+    #[serde(default)]
+    pub sanwang_rolling_5m: std::collections::BTreeMap<String, RollingLossStat>,
+    #[serde(default)]
+    pub sanwang_cities: std::collections::BTreeMap<String, CarrierCityMeta>,
+    #[serde(default)]
+    pub disk_forecast: Option<DiskForecast>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

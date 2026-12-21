@@ -135,6 +135,15 @@ type Telemetry = {
     v6_error?: string | null
   } | null
 }
+type DiskForecast = {
+  growth_bytes_per_day: number
+  days_until_full: number | null
+  projected_full_date: string | null
+  sample_days: number
+}
+type RollingLossStat = { loss_percent: number; samples: number }
+type CarrierCityMeta = { city: string; distance_km: number }
+
 type Node = {
   id: string
   metadata: Meta
@@ -143,6 +152,9 @@ type Node = {
   monthly_traffic?: MonthlyTraffic | null
   status?: string
   sanwang_sparklines?: Record<string, (number | null)[]>
+  sanwang_rolling_5m?: Record<string, RollingLossStat>
+  sanwang_cities?: Record<string, CarrierCityMeta>
+  disk_forecast?: DiskForecast | null
 }
 type AlertSummary = { active_count: number; firing_count: number; acknowledged_count: number }
 type MetricPoint = {
@@ -521,6 +533,49 @@ const nodeStatusLabel = (node: Node) => {
   return translateStatus(lang.value, s)
 }
 const onlineCount = computed(() => nodes.value.filter(online).length)
+const serverVersion = ref(__APP_VERSION__)
+const channelsCount = ref<number | null>(null)
+const onboardDismissed = ref(localStorage.getItem('nodvanta_onboard_dismissed') === '1')
+function dismissOnboard() {
+  onboardDismissed.value = true
+  localStorage.setItem('nodvanta_onboard_dismissed', '1')
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0)
+  const pb = b.replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function isAgentOutdated(node: Node): boolean {
+  const av = node.telemetry?.agent_version?.trim()
+  if (!av) return false
+  return compareSemver(av, serverVersion.value) < 0
+}
+
+async function copyAgentUpgradeCmd(node: Node) {
+  const arch = (node.telemetry?.arch || '').toLowerCase().includes('arm') || (node.telemetry?.arch || '').toLowerCase().includes('aarch64')
+    ? 'arm64'
+    : 'amd64'
+  const ver = serverVersion.value
+  const cmd = `curl -fsSL https://github.com/kurumitokisaki12666/Nodvanta/releases/download/v${ver}/nodvanta-agent-linux-${arch} -o /tmp/nodvanta-agent && curl -fsSL https://github.com/kurumitokisaki12666/Nodvanta/releases/download/v${ver}/SHA256SUMS.txt | grep nodvanta-agent-linux-${arch} | sed 's/nodvanta-agent-linux-${arch}/\\/tmp\\/nodvanta-agent/' | sha256sum -c - && sudo install -m 755 /tmp/nodvanta-agent /usr/local/bin/nodvanta-agent && sudo systemctl restart nodvanta-agent`
+  try {
+    await navigator.clipboard.writeText(cmd)
+    pushToast(t('agentVerUpgradeCopied'), 'success')
+  } catch {
+    window.prompt(t('agentVerCopyUpgrade'), cmd)
+  }
+}
+
+function formatAdminCarrierCity(node: Node, key: string): string {
+  const meta = node.sanwang_cities?.[key]
+  if (!meta?.city) return t('carrierCustomCity')
+  return meta.distance_km > 0 ? `${meta.city} +${meta.distance_km}km` : meta.city
+}
 
 function monthlyCost(meta: Meta): number {
   const p = meta.price_amount
@@ -772,9 +827,17 @@ async function logout() {
 async function refresh() {
   if (!loggedIn.value) return
   try {
-    const [nr, ar] = await Promise.all([request('/api/v1/nodes'), request('/api/v1/alerts/summary')])
+    const [nr, ar, cr] = await Promise.all([
+      request('/api/v1/nodes'),
+      request('/api/v1/alerts/summary'),
+      request('/api/v1/notification-channels'),
+    ])
     nodes.value = (await nr.json()) as Node[]
     alertSummary.value = (await ar.json()) as AlertSummary
+    if (cr.ok) {
+      const chList = (await cr.json()) as unknown[]
+      channelsCount.value = Array.isArray(chList) ? chList.length : 0
+    }
     if (tab.value === 'security') {
       await loadSecurityData()
     } else if (tab.value === 'nodes') {
@@ -1319,6 +1382,21 @@ onMounted(() => {
         {{ t('renewalBannerText', { items: upcomingRenewals.join(' · ') }) }}
       </div>
 
+      <div v-if="channelsCount === 0 && !onboardDismissed" class="onboard-banner">
+        <div class="onboard-content">
+          <strong>⚠ {{ t('onboardTitle') }}</strong>
+          <div class="onboard-steps">
+            <span>{{ t('onboardStep1') }}</span>
+            <span>{{ t('onboardStep2') }}</span>
+            <span>{{ t('onboardStep3') }}</span>
+          </div>
+        </div>
+        <div class="onboard-actions">
+          <button type="button" class="add" @click="switchTab('alerts')">{{ t('onboardGoBtn') }}</button>
+          <button type="button" class="mini" @click="dismissOnboard">{{ t('onboardDismissBtn') }}</button>
+        </div>
+      </div>
+
       <p v-if="error" class="notice">{{ error }}</p>
       <p v-if="statusMsg" class="notice ok">{{ statusMsg }}</p>
 
@@ -1479,6 +1557,20 @@ onMounted(() => {
                       <small>
                         {{ [node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet'), node.metadata.provider, nodeIpStackLabel(node), node.metadata.group_name ? `[${node.metadata.group_name}]` : ''].filter(Boolean).join(' · ') }}
                       </small>
+                      <div v-if="node.telemetry?.agent_version" class="agent-ver-row" @click.stop>
+                        <span class="agent-ver-pill" :class="{ outdated: isAgentOutdated(node) }">
+                          {{ t('agentVerLabel', { ver: node.telemetry.agent_version }) }}
+                          <template v-if="isAgentOutdated(node)"> · {{ t('agentVerUpgradeTag') }}</template>
+                        </span>
+                        <button
+                          v-if="isAgentOutdated(node)"
+                          type="button"
+                          class="mini-link-btn"
+                          @click.stop="copyAgentUpgradeCmd(node)"
+                        >
+                          {{ t('agentVerCopyUpgrade') }}
+                        </button>
+                      </div>
                     </div>
                     <div class="nc-actions" @click.stop>
                       <button type="button" class="mini" @click="editNode(node)">{{ t('edit') }}</button>
@@ -1500,8 +1592,18 @@ onMounted(() => {
                     </div>
                     <div class="m-tile">
                       <div class="m-tile-head"><span>{{ t('colStorage') }}</span><b>{{ node.telemetry?.disk_total_bytes ? `${((node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100).toFixed(0)}%` : '—' }}</b></div>
-                      <div class="m-bar disk"><i :style="{ width: `${Math.min(100, node.telemetry?.disk_total_bytes ? (node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100 : 0)}%` }"></i></div>
-                      <div class="m-tile-sub">{{ node.telemetry?.disk_total_bytes ? `${bytes(node.telemetry.disk_used_bytes)}/${bytes(node.telemetry.disk_total_bytes)}` : '—' }}</div>
+                      <div class="m-bar disk" :class="node.disk_forecast?.days_until_full != null ? (node.disk_forecast.days_until_full < 7 ? 'danger' : node.disk_forecast.days_until_full < 14 ? 'warn' : '') : ''"><i :style="{ width: `${Math.min(100, node.telemetry?.disk_total_bytes ? (node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100 : 0)}%` }"></i></div>
+                      <div class="m-tile-sub">
+                        {{ node.telemetry?.disk_total_bytes ? `${bytes(node.telemetry.disk_used_bytes)}/${bytes(node.telemetry.disk_total_bytes)}` : '—' }}
+                        <template v-if="node.disk_forecast?.days_until_full != null">
+                          · <span
+                            class="disk-fc-tag"
+                            :class="{ warn: node.disk_forecast.days_until_full < 14 && node.disk_forecast.days_until_full >= 7, danger: node.disk_forecast.days_until_full < 7 }"
+                            :title="node.disk_forecast.projected_full_date ? t('diskForecastTitle', { date: node.disk_forecast.projected_full_date }) : ''"
+                          >{{ t('diskForecastDays', { n: node.disk_forecast.days_until_full }) }}</span>
+                        </template>
+                        <template v-else> · {{ t('diskForecastDash') }}</template>
+                      </div>
                     </div>
                     <div class="m-tile">
                       <div class="m-tile-head"><span>{{ t('colTraffic') }}</span><b>{{ bytes(effectiveUsedBytes(node)) }}</b></div>
@@ -1537,7 +1639,10 @@ onMounted(() => {
                         :key="'adm-sw-' + row.k + '-' + nodeSwVer(node)"
                         class="sw-row-item"
                       >
-                        <span class="sw-row-label"><b>{{ row.label }}</b></span>
+                        <span class="sw-row-label">
+                          <b>{{ row.label }}</b>
+                          <small class="sw-row-city">· {{ formatAdminCarrierCity(node, row.spKey) }}</small>
+                        </span>
                         <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
                           <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
                           <path
@@ -1547,8 +1652,13 @@ onMounted(() => {
                           />
                         </svg>
                         <b class="sw-row-ms">{{ row.stat?.avg_ms != null ? `${Math.round(row.stat.avg_ms)}ms` : '—' }}</b>
-                        <span class="sw-row-loss" :class="(row.stat?.loss_percent ?? 0) > 10 ? 'is-danger' : (row.stat?.loss_percent ?? 0) > 0 ? 'is-warn' : ''">
+                        <span
+                          class="sw-row-loss"
+                          :class="(node.sanwang_rolling_5m?.[row.spKey]?.loss_percent ?? row.stat?.loss_percent ?? 0) > 10 ? 'is-danger' : (node.sanwang_rolling_5m?.[row.spKey]?.loss_percent ?? row.stat?.loss_percent ?? 0) > 0 ? 'is-warn' : ''"
+                          :title="node.sanwang_rolling_5m?.[row.spKey]?.samples ? t('rolling5mTitle', { pct: Math.round(node.sanwang_rolling_5m[row.spKey].loss_percent), n: node.sanwang_rolling_5m[row.spKey].samples }) : ''"
+                        >
                           {{ row.stat ? `${Math.round(row.stat.loss_percent)}%` : '—' }}
+                          <small v-if="node.sanwang_rolling_5m?.[row.spKey]?.samples" class="sw-roll-hint">{{ t('rolling5mLabel', { pct: Math.round(node.sanwang_rolling_5m[row.spKey].loss_percent) }) }}</small>
                         </span>
                       </div>
                     </div>

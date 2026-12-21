@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0 - 2026-12-21
+- Three-Carrier Probe Noise Reduction & 5-Minute Rolling Loss (`20 包采样与 5 分钟滚动丢包`):
+  - Increase Agent ICMPv4 / ICMPv6 / TCPing probes from **10 to 20 packets per carrier per round** (200ms interval, async without blocking heartbeat).
+  - Compute true 5-minute rolling loss% & sample count (`rolling_loss_5m_percent`, `rolling_samples_5m`) on both `/api/v1/public/status` and `/api/v1/nodes`; color grade by rolling loss while showing true current-round value + compact `5分 X%` label.
+  - Switch `sanwang_*_loss` alert evaluation to 5-minute rolling window (requiring ≥ 3 rounds when `duration_sec >= 120`) with explicit window/sample details in alert messages; add unit tests `rolling_loss_window_filters_spikes_and_averages_accurately`.
+- Real Per-Target City & Distance Display (`三网每目标实际城市与距离透出`):
+  - Add migration `0017_v110_sanwang_dist_km.sql`, persist `sanwang_*_dist_km` alongside `sanwang_*_city` (custom edits mark carrier as `自定义`), expose `distance_km` on APIs, and display actual city per carrier on `/status` and `城市 +XXkm` on Admin cards.
+- Onboarding, Default Rules Preview & Health Check Example (`解决功能空转`):
+  - Add dismissible 3-step onboarding banner when `notification_channels == 0` (`选择渠道 → 填写凭据 → 测试送达`).
+  - Add `一键生成默认告警规则` preview checklist (offline 3m, expiry 7d, 5m rolling loss >10%, disk 90%, disk forecast ≤14d) — never silently creates.
+  - Add one-click example service check (`/api/health`) on empty Checks page.
+- Batch Route/Unlock Diagnostics & Built-in UDP Fallback (`一键全测与路线追踪降级`):
+  - Add `一键全测（全部节点）` with live progress polling (3s) and install-command hints in `DiagPanel.vue` (latest 10 jobs).
+  - Add pure-Rust TTL-stepping **built-in UDP trace fallback** (`mtr → traceroute → traceroute6 → builtin-udp`, Windows `tracert → builtin-udp`).
+- Agent Version Drift Warning (`Agent 版本不一致标黄提示`):
+  - Expose `server_version` on `/api/v1/bootstrap`; highlight outdated agents yellow on Admin cards only (hidden on `/status` to prevent fingerprinting) with one-click copy upgrade command (SHA256-verified).
+- 7-Day Disk Exhaustion Forecast (`磁盘预计写满预测`):
+  - Add linear 7-day disk growth forecast (`compute_disk_forecast`, returns `—` when `<2` days or non-positive growth), Admin card warning (`<14d` yellow / `<7d` red), and `disk_forecast_days` alert rule metric with unit tests.
+
 ## 1.0.9 - 2026-12-21
 - Expanded Card Layout Redesign (`卡片展开态重构，消除拉伸留白与居中漂浮`):
   - Fix `.nc-carriers` alignment (`align-items: stretch; width: 100%`) so 3-row carrier sparklines never shrink and float centered inside wide cards.

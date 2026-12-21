@@ -841,9 +841,131 @@ pub async fn get_node_metrics(
     }))
 }
 
+/// Computes a 7-day linear growth forecast for disk exhaustion.
+/// Returns `None` when fewer than 2 distinct UTC days exist or growth is non-positive
+/// (never fabricates fake predictions).
+pub fn compute_disk_forecast(
+    samples: &[(i64, u64, u64)],
+    now: DateTime<Utc>,
+) -> Option<nodvanta_common::DiskForecast> {
+    use std::collections::BTreeMap;
+    if samples.len() < 2 {
+        return None;
+    }
+    let mut daily: BTreeMap<i64, (f64, usize, u64)> = BTreeMap::new();
+    for &(ts, used, total) in samples {
+        if total == 0 {
+            continue;
+        }
+        let day = ts.div_euclid(86_400);
+        let entry = daily.entry(day).or_insert((0.0, 0, total));
+        entry.0 += used as f64;
+        entry.1 += 1;
+        entry.2 = total;
+    }
+    if daily.len() < 2 {
+        return None;
+    }
+    let pts: Vec<(f64, f64)> = daily
+        .iter()
+        .map(|(&day, &(sum_used, cnt, _))| (day as f64, sum_used / cnt as f64))
+        .collect();
+    let last_total = daily.values().last()?.2 as f64;
+    let last_used = pts.last()?.1;
+    let n = pts.len() as f64;
+    let mean_x = pts.iter().map(|(x, _)| *x).sum::<f64>() / n;
+    let mean_y = pts.iter().map(|(_, y)| *y).sum::<f64>() / n;
+    let denom: f64 = pts.iter().map(|(x, _)| (x - mean_x).powi(2)).sum();
+    if denom <= f64::EPSILON {
+        return None;
+    }
+    let slope: f64 = pts
+        .iter()
+        .map(|(x, y)| (x - mean_x) * (y - mean_y))
+        .sum::<f64>()
+        / denom;
+    if !slope.is_finite() || slope <= 1024.0 {
+        return None;
+    }
+    let remaining = (last_total - last_used).max(0.0);
+    let days_raw = remaining / slope;
+    let days_until_full = if days_raw.is_finite() && days_raw <= 3650.0 {
+        Some(days_raw.ceil() as i64)
+    } else {
+        None
+    };
+    let projected_full_date =
+        days_until_full.map(|d| (now.date_naive() + chrono::Duration::days(d)).to_string());
+    Some(nodvanta_common::DiskForecast {
+        growth_bytes_per_day: slope,
+        days_until_full,
+        projected_full_date,
+        sample_days: daily.len(),
+    })
+}
+
+pub async fn load_disk_forecast_map(
+    db: &SqlitePool,
+    now: DateTime<Utc>,
+) -> HashMap<String, nodvanta_common::DiskForecast> {
+    let since = now.timestamp() - 7 * 86_400;
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64)>(
+        "SELECT node_id, bucket_ts, disk_used_avg, disk_total
+         FROM node_metrics_rollup
+         WHERE bucket_sec = 3600 AND bucket_ts >= ?
+         ORDER BY node_id, bucket_ts ASC",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut grouped: HashMap<String, Vec<(i64, u64, u64)>> = HashMap::new();
+    for (node_id, ts, used, total) in rows {
+        grouped
+            .entry(node_id)
+            .or_default()
+            .push((ts, used.max(0) as u64, total.max(0) as u64));
+    }
+    let mut out = HashMap::new();
+    for (node_id, samples) in grouped {
+        if let Some(fc) = compute_disk_forecast(&samples, now) {
+            out.insert(node_id, fc);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_forecast_predicts_linear_growth_and_skips_insufficient_data() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+        let day0 = (now - chrono::Duration::days(4)).timestamp();
+        let gib = 1024u64 * 1024 * 1024;
+        // 1 day only -> None
+        assert!(compute_disk_forecast(&[(day0, 10 * gib, 50 * gib)], now).is_none());
+        // Steady / shrinking -> None
+        let flat = vec![
+            (day0, 20 * gib, 50 * gib),
+            (day0 + 86_400, 20 * gib, 50 * gib),
+        ];
+        assert!(compute_disk_forecast(&flat, now).is_none());
+        // Growing 2 GiB/day: 30 -> 32 -> 34 -> 36 -> 38 out of 50 GiB => 12 GiB left => 6 days
+        let growing = vec![
+            (day0, 30 * gib, 50 * gib),
+            (day0 + 86_400, 32 * gib, 50 * gib),
+            (day0 + 2 * 86_400, 34 * gib, 50 * gib),
+            (day0 + 3 * 86_400, 36 * gib, 50 * gib),
+            (day0 + 4 * 86_400, 38 * gib, 50 * gib),
+        ];
+        let fc = compute_disk_forecast(&growing, now).unwrap();
+        assert_eq!(fc.sample_days, 5);
+        assert_eq!(fc.days_until_full, Some(6));
+        assert_eq!(fc.projected_full_date.as_deref(), Some("2026-12-27"));
+    }
 
     #[test]
     fn billing_period_handles_short_months_and_rollover() {

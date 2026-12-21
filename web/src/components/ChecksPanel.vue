@@ -144,6 +144,12 @@ const probeSettings = ref({
   sanwang_ct_v6_city: '广州',
   sanwang_cu_v6_city: '',
   sanwang_cm_v6_city: '广州',
+  sanwang_ct_dist_km: '0',
+  sanwang_cu_dist_km: '0',
+  sanwang_cm_dist_km: '0',
+  sanwang_ct_v6_dist_km: '0',
+  sanwang_cu_v6_dist_km: '0',
+  sanwang_cm_v6_dist_km: '0',
   sanwang_interval_sec: '60',
   disk_warn_percent: '80',
   disk_danger_percent: '90',
@@ -171,6 +177,12 @@ function selectCityBundle(bundle: SanwangCityBundle) {
   probeSettings.value.sanwang_ct_v6_city = bundle.metaV6.ct.cityZh
   probeSettings.value.sanwang_cu_v6_city = bundle.metaV6.cu.cityZh
   probeSettings.value.sanwang_cm_v6_city = bundle.metaV6.cm.cityZh
+  probeSettings.value.sanwang_ct_dist_km = String(bundle.metaV4.ct.distanceKm || 0)
+  probeSettings.value.sanwang_cu_dist_km = String(bundle.metaV4.cu.distanceKm || 0)
+  probeSettings.value.sanwang_cm_dist_km = String(bundle.metaV4.cm.distanceKm || 0)
+  probeSettings.value.sanwang_ct_v6_dist_km = String(bundle.metaV6.ct.distanceKm || 0)
+  probeSettings.value.sanwang_cu_v6_dist_km = String(bundle.metaV6.cu.distanceKm || 0)
+  probeSettings.value.sanwang_cm_v6_dist_km = String(bundle.metaV6.cm.distanceKm || 0)
 }
 
 function formatTargetCityTag(meta: { ip: string; cityZh: string; cityEn: string; distanceKm: number }): string {
@@ -186,15 +198,27 @@ function markCustomIfDiverged() {
     probeSettings.value.sanwang_city = 'custom'
     return
   }
-  const sameV4 =
-    probeSettings.value.sanwang_ct_target === b.v4.ct &&
-    probeSettings.value.sanwang_cu_target === b.v4.cu &&
-    probeSettings.value.sanwang_cm_target === b.v4.cm
-  const sameV6 =
-    probeSettings.value.sanwang_ct_v6_target === b.v6.ct &&
-    probeSettings.value.sanwang_cu_v6_target === b.v6.cu &&
-    probeSettings.value.sanwang_cm_v6_target === b.v6.cm
-  if (!sameV4 || !sameV6) {
+  const check = (
+    val: string,
+    expected: string,
+    cityKey: 'sanwang_ct_city' | 'sanwang_cu_city' | 'sanwang_cm_city' | 'sanwang_ct_v6_city' | 'sanwang_cu_v6_city' | 'sanwang_cm_v6_city',
+    distKey: 'sanwang_ct_dist_km' | 'sanwang_cu_dist_km' | 'sanwang_cm_dist_km' | 'sanwang_ct_v6_dist_km' | 'sanwang_cu_v6_dist_km' | 'sanwang_cm_v6_dist_km',
+  ) => {
+    if (val !== expected) {
+      probeSettings.value[cityKey] = t('carrierCustomCity')
+      probeSettings.value[distKey] = '0'
+      return false
+    }
+    return true
+  }
+  const ok =
+    check(probeSettings.value.sanwang_ct_target, b.v4.ct, 'sanwang_ct_city', 'sanwang_ct_dist_km') &&
+    check(probeSettings.value.sanwang_cu_target, b.v4.cu, 'sanwang_cu_city', 'sanwang_cu_dist_km') &&
+    check(probeSettings.value.sanwang_cm_target, b.v4.cm, 'sanwang_cm_city', 'sanwang_cm_dist_km') &&
+    check(probeSettings.value.sanwang_ct_v6_target, b.v6.ct, 'sanwang_ct_v6_city', 'sanwang_ct_v6_dist_km') &&
+    check(probeSettings.value.sanwang_cu_v6_target, b.v6.cu, 'sanwang_cu_v6_city', 'sanwang_cu_v6_dist_km') &&
+    check(probeSettings.value.sanwang_cm_v6_target, b.v6.cm, 'sanwang_cm_v6_city', 'sanwang_cm_v6_dist_km')
+  if (!ok) {
     probeSettings.value.sanwang_city = 'custom'
   }
 }
@@ -254,6 +278,12 @@ async function loadAll() {
       sanwang_ct_v6_city: settings.value.sanwang_ct_v6_city ?? '广州',
       sanwang_cu_v6_city: settings.value.sanwang_cu_v6_city ?? '',
       sanwang_cm_v6_city: settings.value.sanwang_cm_v6_city ?? '广州',
+      sanwang_ct_dist_km: settings.value.sanwang_ct_dist_km ?? '0',
+      sanwang_cu_dist_km: settings.value.sanwang_cu_dist_km ?? '0',
+      sanwang_cm_dist_km: settings.value.sanwang_cm_dist_km ?? '0',
+      sanwang_ct_v6_dist_km: settings.value.sanwang_ct_v6_dist_km ?? '0',
+      sanwang_cu_v6_dist_km: settings.value.sanwang_cu_v6_dist_km ?? '0',
+      sanwang_cm_v6_dist_km: settings.value.sanwang_cm_v6_dist_km ?? '0',
       sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
       disk_warn_percent: settings.value.disk_warn_percent || '80',
       disk_danger_percent: settings.value.disk_danger_percent || '90',
@@ -282,6 +312,34 @@ async function createCheck() {
     checkForm.value.target = ''
     checkForm.value.keyword = ''
     msg.value = t('checkCreatedMsg')
+    await loadAll()
+  } catch (e) {
+    err.value = formatError(lang.value, e)
+  }
+}
+
+async function addExampleCheck() {
+  err.value = ''
+  msg.value = ''
+  try {
+    const r = await props.request('/api/v1/checks', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '面板健康检查',
+        kind: 'http',
+        target: `${window.location.origin}/api/health`,
+        interval_sec: 60,
+        timeout_sec: 10,
+        expected_status: 200,
+        keyword: 'ok',
+        ssl_warn_days: 14,
+        public: false,
+        enabled: true,
+      }),
+    })
+    if (!r.ok) throw new Error(await r.text())
+    msg.value = t('checksExampleCreatedMsg')
+    pushToast(t('checksExampleCreatedMsg'), 'success')
     await loadAll()
   } catch (e) {
     err.value = formatError(lang.value, e)
@@ -634,6 +692,10 @@ onMounted(() => {
       <button class="add">{{ t('createCheckBtn') }}</button>
     </form>
 
+    <div v-if="!checks.length" class="empty" style="margin-top: 14px">
+      <strong>{{ t('checksEmptyTitle') }}</strong>
+      <button type="button" class="add" style="margin-top: 10px" @click="addExampleCheck">{{ t('checksAddExampleBtn') }}</button>
+    </div>
     <div v-if="checks.length" class="table-wrap" style="margin-top: 16px">
       <table>
         <thead>

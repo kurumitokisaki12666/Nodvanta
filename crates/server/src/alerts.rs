@@ -172,6 +172,7 @@ fn validate_rule(input: &UpsertAlertRule) -> Result<(), &'static str> {
             | "cpu_high"
             | "memory_high"
             | "disk_high"
+            | "disk_forecast_days"
             | "traffic_quota"
             | "expiry_soon"
             | "ip_change"
@@ -472,6 +473,27 @@ pub async fn evaluate_all_alerts(
                     }
                     None
                 }),
+                "disk_forecast_days" => {
+                    if *liveness == NodeLiveness::Online {
+                        let forecast_map = crate::metrics::load_disk_forecast_map(db, now).await;
+                        forecast_map.get(node_id).and_then(|fc| {
+                            let days = fc.days_until_full?;
+                            if days as f64 <= threshold {
+                                Some(format!(
+                                    "Node '{}' disk is projected to fill in {} days (threshold <= {} days, growth {:.1} MB/day).",
+                                    node_id,
+                                    days,
+                                    threshold as i64,
+                                    fc.growth_bytes_per_day / (1024.0 * 1024.0)
+                                ))
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    }
+                }
                 "traffic_quota" => {
                     if let (Some(quota), Some(used)) =
                         (meta.traffic_quota_bytes, traffic_map.get(node_id))
@@ -553,43 +575,68 @@ pub async fn evaluate_all_alerts(
                     None
                 }),
                 "sanwang_ct_loss" | "sanwang_cu_loss" | "sanwang_cm_loss" | "sanwang_any_loss" => {
-                    telemetry.as_ref().and_then(|t| {
-                        if *liveness != NodeLiveness::Online {
-                            return None;
-                        }
-                        let sw = t.sanwang.as_ref()?;
-                        if !sw.available {
-                            return None;
-                        }
-                        let candidates: [(&str, Option<&nodvanta_common::SanwangCarrierStat>); 3] =
-                            match metric.as_str() {
-                                "sanwang_ct_loss" => {
-                                    [("电信", sw.ct.as_ref()), ("", None), ("", None)]
-                                }
-                                "sanwang_cu_loss" => {
-                                    [("联通", sw.cu.as_ref()), ("", None), ("", None)]
-                                }
-                                "sanwang_cm_loss" => {
-                                    [("移动", sw.cm.as_ref()), ("", None), ("", None)]
-                                }
-                                _ => [
-                                    ("电信", sw.ct.as_ref()),
-                                    ("联通", sw.cu.as_ref()),
-                                    ("移动", sw.cm.as_ref()),
-                                ],
-                            };
-                        for (label, stat_opt) in candidates {
+                    if *liveness != NodeLiveness::Online {
+                        None
+                    } else if telemetry
+                        .as_ref()
+                        .and_then(|t| t.sanwang.as_ref())
+                        .is_some_and(|sw| sw.available)
+                    {
+                        let roll_map = crate::status::load_node_sanwang_rolling_5m(
+                            db,
+                            node_id,
+                            now.timestamp(),
+                        )
+                        .await;
+                        let sw = telemetry.as_ref().unwrap().sanwang.as_ref().unwrap();
+                        let min_samples = if duration_sec >= 120 { 3 } else { 1 };
+                        let candidates: [(&str, &str, Option<&nodvanta_common::SanwangCarrierStat>);
+                            3] = match metric.as_str() {
+                            "sanwang_ct_loss" => [
+                                ("ct", "电信", sw.ct.as_ref()),
+                                ("", "", None),
+                                ("", "", None),
+                            ],
+                            "sanwang_cu_loss" => [
+                                ("cu", "联通", sw.cu.as_ref()),
+                                ("", "", None),
+                                ("", "", None),
+                            ],
+                            "sanwang_cm_loss" => [
+                                ("cm", "移动", sw.cm.as_ref()),
+                                ("", "", None),
+                                ("", "", None),
+                            ],
+                            _ => [
+                                ("ct", "电信", sw.ct.as_ref()),
+                                ("cu", "联通", sw.cu.as_ref()),
+                                ("cm", "移动", sw.cm.as_ref()),
+                            ],
+                        };
+                        let mut found = None;
+                        for (key, label, stat_opt) in candidates {
                             if let Some(stat) = stat_opt {
-                                if stat.loss_percent > threshold {
-                                    return Some(format!(
-                                        "Node '{}' {} packet loss is {:.1}% (threshold > {:.1}%).",
-                                        node_id, label, stat.loss_percent, threshold
-                                    ));
+                                if let Some(roll) = roll_map.get(key) {
+                                    if roll.samples >= min_samples && roll.loss_percent > threshold
+                                    {
+                                        found = Some(format!(
+                                            "Node '{}' {} 5分钟滚动丢包率 {:.1}%（样本 {} 轮，当前单轮 {:.1}%，阈值 > {:.1}%）。",
+                                            node_id,
+                                            label,
+                                            roll.loss_percent,
+                                            roll.samples,
+                                            stat.loss_percent,
+                                            threshold
+                                        ));
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        found
+                    } else {
                         None
-                    })
+                    }
                 }
                 _ => None,
             };
@@ -1167,6 +1214,42 @@ pub async fn silence_event(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub fn compute_rolling_loss(
+    samples: &[(i64, f64)],
+    now_ts: i64,
+    window_sec: i64,
+) -> Option<(f64, usize)> {
+    let since = now_ts - window_sec;
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for &(ts, loss) in samples {
+        if ts >= since && loss.is_finite() {
+            sum += loss;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some((((sum / count as f64) * 10.0).round() / 10.0, count))
+    }
+}
+
+pub fn should_trigger_rolling_loss(
+    samples: &[(i64, f64)],
+    now_ts: i64,
+    window_sec: i64,
+    threshold: f64,
+    min_samples: usize,
+) -> Option<(f64, usize)> {
+    let (avg, count) = compute_rolling_loss(samples, now_ts, window_sec)?;
+    if count >= min_samples && avg > threshold {
+        Some((avg, count))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1218,5 +1301,29 @@ mod tests {
         assert_eq!(days_until_expiry("2027-01-19", today), Some(30));
         assert_eq!(days_until_expiry("2026-12-19", today), Some(-1));
         assert_eq!(days_until_expiry("invalid", today), None);
+    }
+
+    #[test]
+    fn rolling_loss_window_filters_spikes_and_averages_accurately() {
+        let now_ts = 1_000;
+        let samples = vec![
+            (600, 100.0), // outside 5m window
+            (800, 0.0),
+            (860, 0.0),
+            (920, 30.0), // single-round spike -> rolling avg = 10.0%
+        ];
+        let (avg, cnt) = compute_rolling_loss(&samples, now_ts, 300).unwrap();
+        assert_eq!(cnt, 3);
+        assert!((avg - 10.0).abs() < 0.05);
+        // Should NOT exceed 10% threshold on single 30% spike
+        assert!(should_trigger_rolling_loss(&samples, now_ts, 300, 10.0, 3).is_none());
+        // With only 2 samples, min_samples=3 suppresses alert
+        let few = vec![(900, 50.0), (960, 50.0)];
+        assert!(should_trigger_rolling_loss(&few, now_ts, 300, 10.0, 3).is_none());
+        // Sustained 3 rounds > 10% triggers with exact window average
+        let sustained = vec![(800, 20.0), (860, 15.0), (920, 25.0)];
+        let (s_avg, s_cnt) = should_trigger_rolling_loss(&sustained, now_ts, 300, 10.0, 3).unwrap();
+        assert_eq!(s_cnt, 3);
+        assert!((s_avg - 20.0).abs() < 0.05);
     }
 }

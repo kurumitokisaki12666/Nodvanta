@@ -899,7 +899,7 @@ async fn probe_carrier_icmp(
         probe_carrier_icmp_blocking(
             &trimmed,
             carrier_tag,
-            10,
+            20,
             Duration::from_millis(200),
             Duration::from_secs(2),
         )
@@ -1042,7 +1042,7 @@ async fn probe_carrier_icmpv6(
         probe_carrier_icmpv6_blocking(
             &trimmed,
             carrier_tag,
-            10,
+            20,
             Duration::from_millis(200),
             Duration::from_secs(2),
         )
@@ -1164,7 +1164,7 @@ async fn probe_carrier_if_configured(target: &str) -> Option<SanwangCarrierStat>
     Some(
         probe_carrier_tcping(
             &normalized,
-            10,
+            20,
             Duration::from_millis(200),
             Duration::from_secs(2),
         )

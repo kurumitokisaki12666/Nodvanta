@@ -53,6 +53,9 @@ type PublicSanwangCarrier = {
   avg_ms: number | null
   loss_percent: number
   city?: string | null
+  distance_km?: number | null
+  rolling_loss_5m_percent?: number | null
+  rolling_samples_5m?: number
   sparkline?: (number | null)[]
 }
 
@@ -902,7 +905,7 @@ onUnmounted(() => {
                     <div v-for="key in carriers" :key="'cc-' + key + '-' + nodeVer(n)" class="sw-row-item">
                       <span class="sw-row-label">
                         <b>{{ carrierName(key) }}</b>
-                        <small v-if="activeCarrier(n, key)?.city" class="sw-row-city">· {{ activeCarrier(n, key)?.city }}</small>
+                        <small class="sw-row-city">· {{ activeCarrier(n, key)?.city || t('carrierCustomCity') }}</small>
                       </span>
                       <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
                         <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
@@ -915,7 +918,14 @@ onUnmounted(() => {
                       </svg>
                       <template v-if="activeCarrier(n, key)">
                         <b class="sw-row-ms" :class="latencyClass(activeCarrier(n, key)?.avg_ms)">{{ fmtLatency(activeCarrier(n, key)?.avg_ms) }}</b>
-                        <span class="sw-row-loss" :class="lossClass(activeCarrier(n, key)?.loss_percent)">{{ fmtLoss(activeCarrier(n, key)?.loss_percent) }}</span>
+                        <span
+                          class="sw-row-loss"
+                          :class="lossClass(activeCarrier(n, key)?.rolling_loss_5m_percent ?? activeCarrier(n, key)?.loss_percent)"
+                          :title="(activeCarrier(n, key)?.rolling_samples_5m ?? 0) > 0 ? t('rolling5mTitle', { pct: Math.round(activeCarrier(n, key)?.rolling_loss_5m_percent ?? 0), n: activeCarrier(n, key)?.rolling_samples_5m ?? 0 }) : ''"
+                        >
+                          {{ fmtLoss(activeCarrier(n, key)?.loss_percent) }}
+                          <small v-if="(activeCarrier(n, key)?.rolling_samples_5m ?? 0) > 0" class="sw-roll-hint">{{ t('rolling5mLabel', { pct: Math.round(activeCarrier(n, key)?.rolling_loss_5m_percent ?? 0) }) }}</small>
+                        </span>
                       </template>
                       <template v-else>
                         <b class="sw-row-ms">—</b>

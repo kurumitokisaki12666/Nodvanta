@@ -1,4 +1,4 @@
-const shell = 'nodvanta-shell-109'
+const shell = 'nodvanta-shell-110'
 self.addEventListener('install', (e) =>
   e.waitUntil(
     caches

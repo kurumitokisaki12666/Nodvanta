@@ -103,6 +103,7 @@ pub struct CreateNode {
 #[derive(Serialize, Deserialize)]
 struct BootstrapStatus {
     initialized: bool,
+    server_version: String,
 }
 
 pub async fn connect_and_migrate(database_url: &str) -> anyhow::Result<SqlitePool> {
@@ -555,6 +556,7 @@ async fn bootstrap_status(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(BootstrapStatus {
         initialized: count > 0,
+        server_version: env!("CARGO_PKG_VERSION").to_owned(),
     }))
 }
 
@@ -1128,6 +1130,8 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
         .await
         .unwrap_or_default();
     let status_map = alerts::load_node_statuses(&state.db).await;
+    let sw_cities = status::load_sanwang_city_meta_map(&state.db).await;
+    let forecast_map = metrics::load_disk_forecast_map(&state.db, now).await;
     let now_ts = now.timestamp();
     let mut nodes = Vec::with_capacity(parsed_rows.len());
     for (id, metadata, payload, seen) in parsed_rows {
@@ -1157,6 +1161,8 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
         });
         let sanwang_sparklines =
             status::load_node_sanwang_sparklines_1h(&state.db, &id, now_ts).await;
+        let sanwang_rolling_5m = status::load_node_sanwang_rolling_5m(&state.db, &id, now_ts).await;
+        let disk_forecast = forecast_map.get(&id).cloned();
         nodes.push(NodeSnapshot {
             id,
             metadata,
@@ -1165,6 +1171,9 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
             monthly_traffic,
             status,
             sanwang_sparklines,
+            sanwang_rolling_5m,
+            sanwang_cities: sw_cities.clone(),
+            disk_forecast,
         });
     }
     Ok(Json(nodes))

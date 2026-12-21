@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { formatError, useI18n } from '../i18n'
 import { pushToast } from '../toast'
 
@@ -63,8 +63,29 @@ const selectedNodeId = ref('')
 const routeTarget = ref('202.96.128.86')
 const jobs = ref<DiagJob[]>([])
 const busy = ref(false)
+const batchJobIds = ref<number[]>([])
 const panelRouteOut = ref('')
 const panelIpOut = ref<Record<string, unknown> | null>(null)
+let pollTimer: number | null = null
+
+const batchProgress = computed(() => {
+  if (!batchJobIds.value.length) return null
+  const tracked = jobs.value.filter((j) => batchJobIds.value.includes(j.id))
+  const done = tracked.filter((j) => j.status === 'done' || j.status === 'failed').length
+  return { done, total: batchJobIds.value.length }
+})
+
+function startPollingIfPending() {
+  const hasPending = jobs.value.some((j) => j.status === 'pending' || j.status === 'running')
+  if (hasPending && pollTimer == null) {
+    pollTimer = window.setInterval(() => {
+      void loadJobs()
+    }, 3000)
+  } else if (!hasPending && pollTimer != null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
 
 const nodeNameMap = computed(() => {
   const m: Record<string, string> = {}
@@ -81,10 +102,38 @@ function ensureNodeSelected() {
 async function loadJobs() {
   try {
     const kind = props.mode === 'route' ? 'route_trace' : 'ip_unlock'
-    const r = await props.request(`/api/v1/diag/jobs?kind=${kind}&limit=20`)
+    const r = await props.request(`/api/v1/diag/jobs?kind=${kind}&limit=10`)
     jobs.value = (await r.json()) as DiagJob[]
+    startPollingIfPending()
   } catch (e) {
     pushToast(formatError(lang.value, e), 'error')
+  }
+}
+
+async function runAllNodes() {
+  if (!props.nodes.length) return
+  busy.value = true
+  const createdIds: number[] = []
+  try {
+    for (const n of props.nodes) {
+      const path =
+        props.mode === 'route'
+          ? `/api/v1/nodes/${encodeURIComponent(n.id)}/diag/route-trace`
+          : `/api/v1/nodes/${encodeURIComponent(n.id)}/diag/ip-unlock`
+      const r = await props.request(path, {
+        method: 'POST',
+        ...(props.mode === 'route' ? { body: JSON.stringify({ target: routeTarget.value.trim() || '202.96.128.86' }) } : {}),
+      })
+      const created = (await r.json()) as DiagJob
+      if (created?.id) createdIds.push(created.id)
+    }
+    batchJobIds.value = createdIds
+    pushToast(t('diagJobQueued'), 'success')
+    await loadJobs()
+  } catch (e) {
+    pushToast(formatError(lang.value, e), 'error')
+  } finally {
+    busy.value = false
   }
 }
 
@@ -166,6 +215,12 @@ onMounted(() => {
   ensureNodeSelected()
   void loadJobs()
 })
+onUnmounted(() => {
+  if (pollTimer != null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
 </script>
 
 <template>
@@ -195,10 +250,16 @@ onMounted(() => {
         <button type="button" class="add" :disabled="busy || !selectedNodeId" @click="runNodeRoute">
           {{ t('diagRunNodeRoute') }}
         </button>
+        <button type="button" class="nav-pill" :disabled="busy || !nodes.length" @click="runAllNodes">
+          {{ t('diagRunAllRouteBtn') }}
+        </button>
         <button type="button" class="mini" :disabled="busy" @click="runPanelLocalRoute">
           {{ t('diagPanelLocalBadge') }}
         </button>
       </div>
+      <p v-if="batchProgress" class="hint" style="margin-top: 6px">
+        {{ t('diagBatchProgress', batchProgress) }}
+      </p>
 
       <div v-if="panelRouteOut" class="panel panel-body" style="margin-top: 12px">
         <div class="eyebrow">{{ t('diagPanelLocalBadge') }}</div>
@@ -220,7 +281,12 @@ onMounted(() => {
         <p v-if="j.result?.route_evidence" class="hint" style="margin: 4px 0 8px">
           {{ `${t('diagRouteEvidenceLabel')}: ${j.result.route_evidence}` }}
         </p>
-        <p v-if="j.result?.error" class="error">{{ j.result.error }}</p>
+        <p v-if="j.result?.error" class="error">
+          {{ j.result.error }}
+          <span v-if="String(j.result.error).includes('traceroute') || String(j.result.error).includes('mtr')" style="display: block; margin-top: 4px; opacity: 0.9">
+            {{ t('diagMissingToolHint') }}
+          </span>
+        </p>
         <div v-if="j.result?.hops?.length" class="table-wrap">
           <table>
             <thead>
@@ -267,10 +333,16 @@ onMounted(() => {
         <button type="button" class="add" :disabled="busy || !selectedNodeId" @click="runNodeUnlock">
           {{ t('diagRunNodeUnlock') }}
         </button>
+        <button type="button" class="nav-pill" :disabled="busy || !nodes.length" @click="runAllNodes">
+          {{ t('diagRunAllUnlockBtn') }}
+        </button>
         <button type="button" class="mini" :disabled="busy" @click="runPanelLocalIp">
           {{ t('diagPanelLocalBadge') }}
         </button>
       </div>
+      <p v-if="batchProgress" class="hint" style="margin-top: 6px">
+        {{ t('diagBatchProgress', batchProgress) }}
+      </p>
 
       <div v-if="panelIpOut" class="panel panel-body" style="margin-top: 12px">
         <div class="eyebrow">{{ t('diagPanelLocalBadge') }}</div>
