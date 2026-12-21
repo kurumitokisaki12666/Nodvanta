@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod appearance;
 pub mod backup;
+pub mod diag;
 mod locations;
 pub mod metrics;
 pub mod monitors;
@@ -348,6 +349,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/tools/route-trace", post(p2::run_route_trace))
         .route("/api/v1/tools/route-traces", get(p2::list_route_traces))
         .route("/api/v1/tools/ip-quality", post(p2::check_ip_quality))
+        .route(
+            "/api/v1/nodes/{id}/diag/route-trace",
+            post(diag::enqueue_route_trace),
+        )
+        .route(
+            "/api/v1/nodes/{id}/diag/ip-unlock",
+            post(diag::enqueue_ip_unlock),
+        )
+        .route("/api/v1/nodes/{id}/unlock", get(diag::get_node_unlock))
+        .route("/api/v1/diag/jobs", get(diag::list_diag_jobs))
+        .route(
+            "/api/v1/fx-rates",
+            get(diag::get_fx_rates).put(diag::update_fx_rates),
+        )
         .route("/api/v1/tasks", get(p2::list_tasks).post(p2::create_task))
         .route("/api/v1/tasks/{id}/run", post(p2::run_task_now))
         .route("/api/v1/tasks/{id}", delete(p2::delete_task))
@@ -361,6 +376,10 @@ pub fn router(state: AppState) -> Router {
             get(locations::jobs).post(locations::report),
         )
         .route("/api/v1/nodes/{id}/heartbeat", post(heartbeat))
+        .route(
+            "/api/v1/nodes/{id}/diag-jobs/{job_id}",
+            post(diag::submit_agent_diag_result),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_node_token,
@@ -1146,11 +1165,14 @@ async fn list_nodes(State(state): State<AppState>) -> Result<Json<Vec<NodeSnapsh
 
 async fn require_node_token(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path(params): Path<HashMap<String, String>>,
     request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if !valid_node_id(&id) {
+    let Some(id) = params.get("id") else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if !valid_node_id(id) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let bearer = request
@@ -1222,9 +1244,13 @@ async fn heartbeat(
     )
     .await;
     let sanwang_targets = status::load_sanwang_targets_config(&state.db).await;
+    let diag_jobs = diag::claim_pending_jobs(&state.db, &id).await;
     Ok((
         StatusCode::ACCEPTED,
-        Json(nodvanta_common::HeartbeatResponse { sanwang_targets }),
+        Json(nodvanta_common::HeartbeatResponse {
+            sanwang_targets,
+            diag_jobs,
+        }),
     ))
 }
 
@@ -3988,5 +4014,204 @@ alert_rules: []
             serde_json::from_slice(&to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap())
                 .unwrap();
         assert_eq!(pub_data.sanwang_city, "shanghai");
+    }
+
+    #[tokio::test]
+    async fn node_diag_route_trace_ip_unlock_and_fx_rates_work() {
+        let app = test_app().await;
+        let (app, cookie, csrf) = login(app).await;
+
+        // Register a node
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"id":"diag-node","metadata":{"name":"Diag Node","public":true}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let created: CreatedNode =
+            serde_json::from_slice(&to_bytes(created.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+
+        // Enqueue per-node route trace + IP unlock jobs
+        let rt_job: diag::NodeDiagJobView = serde_json::from_slice(
+            &to_bytes(
+                app.clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/nodes/diag-node/diag/route-trace")
+                            .header("cookie", &cookie)
+                            .header("x-csrf-token", &csrf)
+                            .header("content-type", "application/json")
+                            .body(Body::from(r#"{"target":"202.96.128.86"}"#))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                    .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let ul_job: diag::NodeDiagJobView = serde_json::from_slice(
+            &to_bytes(
+                app.clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/nodes/diag-node/diag/ip-unlock")
+                            .header("cookie", &cookie)
+                            .header("x-csrf-token", &csrf)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                    .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Heartbeat claims both pending diag jobs
+        let hb = telemetry();
+        let hb_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/nodes/diag-node/heartbeat")
+                    .header("authorization", format!("Bearer {}", created.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&hb).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let hb_data: nodvanta_common::HeartbeatResponse =
+            serde_json::from_slice(&to_bytes(hb_resp.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(hb_data.diag_jobs.len(), 2);
+
+        // Agent submits route trace result with CN2 GIA hop -> server classifies route
+        let rt_submit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/nodes/diag-node/diag-jobs/{}", rt_job.id))
+                    .header("authorization", format!("Bearer {}", created.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "status": "done",
+                            "route": {
+                                "target": "202.96.128.86",
+                                "tool": "mtr",
+                                "hops": [
+                                    {"hop": 1, "ip": "10.0.0.1", "rtt_ms": 0.5, "asn": null, "org": "LAN"},
+                                    {"hop": 4, "ip": "59.43.187.1", "rtt_ms": 11.2, "asn": "AS4809", "org": "CN2"}
+                                ],
+                                "tested_at": Utc::now()
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rt_submit.status(), StatusCode::NO_CONTENT);
+
+        // Agent submits IP unlock result
+        let ul_submit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/nodes/diag-node/diag-jobs/{}", ul_job.id))
+                    .header("authorization", format!("Bearer {}", created.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "status": "done",
+                            "unlock": {
+                                "egress_ip": "1.2.3.4",
+                                "services": [
+                                    {"service": "Netflix", "status": "unlocked", "region": "HK", "detail": "Full catalog"},
+                                    {"service": "ChatGPT", "status": "unlocked", "region": "HK", "detail": "Web+API"}
+                                ],
+                                "tested_at": Utc::now()
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ul_submit.status(), StatusCode::NO_CONTENT);
+
+        // Verify jobs list & unlock latest
+        let jobs: Vec<diag::NodeDiagJobView> = serde_json::from_slice(
+            &to_bytes(
+                app.clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri("/api/v1/diag/jobs?node_id=diag-node")
+                            .header("cookie", &cookie)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                    .into_body(),
+                32 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(jobs.len(), 2);
+        let rt_done = jobs.iter().find(|j| j.kind == "route_trace").unwrap();
+        assert_eq!(rt_done.status, "done");
+        assert!(rt_done.result.as_ref().unwrap()["route_type"]
+            .as_str()
+            .unwrap()
+            .contains("CN2 GIA"));
+
+        // Verify server-persisted FX rates
+        let fx_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/fx-rates")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"USD":7.25,"EUR":7.85}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fx_put.status(), StatusCode::OK);
+        let fx_map: std::collections::BTreeMap<String, f64> =
+            serde_json::from_slice(&to_bytes(fx_put.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(fx_map.get("USD"), Some(&7.25));
     }
 }

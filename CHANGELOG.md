@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.7 - 2026-12-21
+- Full Glassmorphism Card-Grid UI Upgrade (`毛玻璃卡片制全站视觉升级`):
+  - Upgrade both `/status` and Admin fleet to a default dark/light glassmorphism card grid (3–4 columns on desktop, 1 column on mobile) with 2×2 fixed-semantic metric tiles (CPU Blue, Memory Teal, Disk Orange, Traffic Purple), offline full-card tinting, 6-card top KPI bar with qualitative health rating, filter pills with real counts (`全部`/`在线`/`离线`/`高负载`/`即将到期`/group), card/list view toggle, and inline 2-column chart expansion below each card.
+- Zero-Overflow Admin Tables & Build-Version Footer (`后台表格零横向溢出与构建版本号自动注入`):
+  - Fix Admin nodes table overflow on 1280/1440/1920/390px via merged CPU+Load, sticky-right `.col-actions`, progressive responsive hiding, and card-grid default so Edit/Actions are always directly visible without horizontal scrolling; apply sticky-actions & wrapping across Checks/Alerts/Diag tables.
+  - Inject `__APP_VERSION__` from `web/package.json` via Vite `define` into footers & `themes.ts` and bump `sw.js` cache key to `nodvanta-shell-107` so footers never display stale hardcoded versions.
+- 14 Verified Same-City Three-Carrier Bundles (`14 套同城三网套餐 + 分区筛选与搜索`):
+  - Expand verified same-city bundles to 14 cities across 6 regions (`广州`/`深圳`/`福州/厦门`/`上海`/`杭州`/`南京`/`北京`/`天津`/`郑州`/`武汉`/`长沙`/`成都`/`重庆`/`西安`, 10 complete 3-carrier IPv4 cities + verified IPv6 targets, missing slots honestly marked), with region pills, search bar, and unsaved-changes badge.
+- Real Per-Node Route Trace & 9-Service IP Unlock (`节点实测回程路由追踪 + 9 服务 IP 解锁`):
+  - Add migration `0015_node_diagnostics_and_fx.sql` (`node_diag_jobs`, `node_unlock_latest`, `fx_rates`) and heartbeat job dispatch (`HeartbeatResponse.diag_jobs`) so agents run real return route traces (`mtr`/`traceroute`/`tracert`) and 9-service IP unlock probes (Netflix Full/Originals, Disney+, YouTube Premium, ChatGPT, Claude, Gemini, TikTok, Spotify, Steam currency) from the node's own egress IP.
+  - Enrich route hops on server with RIPEstat ASN/org and classify carrier routes (`电信 CN2 GIA`/`CN2 GT`/`163`, `联通 9929`/`169`, `移动 CMIN2`/`CMI`, `教育网 CERNET`) with hop-level evidence; keep panel-local checks explicitly labeled `面板机（本机）`.
+- Grouped Collapsible Sidebar Navigation, Toast & Safety Confirmations (`分组可折叠侧栏 + 全局 Toast + 危险操作二次确认`):
+  - Replace top `.nav-pill` bar with a 200px collapsible grouped sidebar (`监控`/`资产`/`设置`/`工具`, collapses to 56px, URL `#hash` sync, mobile bottom nav), decompose `服务检测` into `服务检测` / `三网与阈值` / `公开状态页`, merge Theme Packs into `外观`, add global toast stack (`z-index: 2200`), pause polling when `document.hidden`, and add destructive confirmations for token rotation, backup import, YAML apply, task deletion, and API token revocation.
+- Version Unification: Align version to `1.0.7` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/public/sw.js`, and injected `__APP_VERSION__`.
+
 ## 1.0.6 - 2026-12-21
 - Same-City Three-Carrier Target Bundles (`同城三网成套探测目标`):
   - Replace mixed cross-city defaults (Shanghai/Chongqing/Shanghai v4 & Guangdong/Chongqing/Henan v6) with verified same-city bundles so latency differences reflect carrier routing instead of geographic distance.

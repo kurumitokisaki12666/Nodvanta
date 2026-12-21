@@ -96,6 +96,7 @@ async function createToken() {
 }
 
 async function deleteToken(id: number) {
+  if (!window.confirm(t('confirmRevokeApiToken'))) return
   try {
     await props.request(`/api/v1/api-tokens/${id}`, { method: 'DELETE' })
     await loadAll()
@@ -165,6 +166,7 @@ async function runTask(id: number) {
 }
 
 async function deleteTask(id: number) {
+  if (!window.confirm(t('confirmDeleteTask'))) return
   try {
     await props.request(`/api/v1/tasks/${id}`, { method: 'DELETE' })
     await loadAll()
@@ -184,6 +186,7 @@ async function exportYaml() {
 }
 
 async function importYaml() {
+  if (!window.confirm(t('confirmYamlImport'))) return
   try {
     const r = await props.request('/api/v1/config/import.yaml', {
       method: 'POST',

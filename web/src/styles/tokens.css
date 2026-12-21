@@ -9,14 +9,22 @@
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --bg-base: #0e1116;
-  --surface: #191e26;
-  --surface-subtle: #141920;
-  --surface-hover: #1a1f29;
-  --input-bg: #0c0f14;
+  --bg-base: #0a0d14;
+  --surface: rgba(20, 25, 36, 0.78);
+  --surface-solid: #141924;
+  --surface-subtle: rgba(16, 21, 31, 0.68);
+  --surface-hover: rgba(30, 38, 54, 0.86);
+  --input-bg: #0c1018;
 
-  --border: #222732;
-  --border-strong: #2f3746;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Fixed semantic metric colors (CPU blue, Mem teal, Disk orange, Traffic purple) */
+  --metric-cpu: #3b82f6;
+  --metric-mem: #14b8a6;
+  --metric-disk: #f97316;
+  --metric-net: #a855f7;
+  --glass-blur: 14px;
 
   --text-primary: #e6edf3;
   --text-secondary: #b1bac4;
@@ -63,14 +71,15 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-base: #f1f4f7;
-  --surface: #ffffff;
-  --surface-subtle: #f0f3f6;
-  --surface-hover: #f3f5f8;
+  --bg-base: #eef2f7;
+  --surface: rgba(255, 255, 255, 0.82);
+  --surface-solid: #ffffff;
+  --surface-subtle: rgba(244, 247, 251, 0.76);
+  --surface-hover: rgba(235, 241, 248, 0.92);
   --input-bg: #ffffff;
 
-  --border: #d0d7de;
-  --border-strong: #afb8c1;
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.18);
 
   --text-primary: #1f2328;
   --text-secondary: #424a53;

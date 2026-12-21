@@ -135,6 +135,8 @@ pub struct PublicNode {
     pub in_maintenance: bool,
     #[serde(default)]
     pub sparkline: Vec<PublicSparkPoint>,
+    #[serde(default)]
+    pub unlock_summary: Option<nodvanta_common::IpUnlockPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -661,6 +663,7 @@ pub async fn get_public_status(
     let show_provider = read_bool_setting(&state.db, "public_show_provider", true).await;
     let show_expiry = read_bool_setting(&state.db, "public_show_expiry", true).await;
     let show_sanwang = read_bool_setting(&state.db, "public_show_sanwang", true).await;
+    let show_unlock = read_bool_setting(&state.db, "public_show_unlock", false).await;
     let thresholds = load_public_thresholds(&state.db).await;
 
     let now = Utc::now();
@@ -915,6 +918,20 @@ pub async fn get_public_status(
 
         let sparkline = load_node_sparkline_1h(&state.db, &id, now_ts).await;
 
+        let unlock_summary = if show_unlock {
+            sqlx::query_scalar::<_, String>(
+                "SELECT result_json FROM node_unlock_latest WHERE node_id = ?",
+            )
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+        } else {
+            None
+        };
+
         nodes.push(PublicNode {
             daily: daily_coverage(&state.db, &id, now_ts).await?,
             kernel: telemetry
@@ -965,6 +982,7 @@ pub async fn get_public_status(
             valuation: if show_expiry { valuation } else { None },
             in_maintenance,
             sparkline,
+            unlock_summary,
         });
     }
 

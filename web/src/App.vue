@@ -9,6 +9,9 @@ import OtpPanel from "./components/OtpPanel.vue"
 import ToolsPanel from './components/ToolsPanel.vue'
 import LedgerPanel from './components/LedgerPanel.vue'
 import AppearancePanel from './components/AppearancePanel.vue'
+import DiagPanel from './components/DiagPanel.vue'
+import Themes from './components/Themes.vue'
+import { dismissToast, pushToast, toasts } from './toast'
 import {
   appearanceConfig,
   applyAppearance,
@@ -35,7 +38,19 @@ import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from '.
 import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
 import { alignSanwangSeries } from './chartData'
 
-type Tab = 'nodes' | 'ledger' | 'checks' | 'alerts' | 'tools' | 'appearance' | 'security' | 'backup'
+type Tab =
+  | 'nodes'
+  | 'ledger'
+  | 'checks'
+  | 'alerts'
+  | 'sanwang'
+  | 'status_policy'
+  | 'appearance'
+  | 'security'
+  | 'backup'
+  | 'route'
+  | 'unlock'
+  | 'tools'
 type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d'
 type SortKey = 'name' | 'status' | 'cpu' | 'expiry' | 'cost'
 type DiskMount = {
@@ -207,7 +222,35 @@ const emptyMeta = (): Meta => ({
   public: false,
 })
 
-const tab = ref<Tab>('nodes')
+const VALID_TABS: Tab[] = [
+  'nodes',
+  'ledger',
+  'checks',
+  'alerts',
+  'sanwang',
+  'status_policy',
+  'appearance',
+  'security',
+  'backup',
+  'route',
+  'unlock',
+  'tools',
+]
+const initialHashTab = (window.location.hash.replace(/^#/, '') as Tab)
+const tab = ref<Tab>(VALID_TABS.includes(initialHashTab) ? initialHashTab : 'nodes')
+const sidebarCollapsed = ref(localStorage.getItem('nodvanta_sidebar_collapsed') === '1')
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem('nodvanta_sidebar_collapsed', sidebarCollapsed.value ? '1' : '0')
+}
+const adminViewMode = ref<'card' | 'list'>(
+  localStorage.getItem('nodvanta_admin_view') === 'list' ? 'list' : 'card',
+)
+function setAdminViewMode(m: 'card' | 'list') {
+  adminViewMode.value = m
+  localStorage.setItem('nodvanta_admin_view', m)
+}
+const adminFilter = ref<'all' | 'online' | 'offline' | 'highload' | 'expiring'>('all')
 const isPublicStatusRoute = ref(window.location.pathname === '/status')
 const lang = currentLang
 const theme = ref<string>(
@@ -546,9 +589,53 @@ const allTags = computed(() =>
   Array.from(new Set(nodes.value.flatMap(n => n.metadata.tags).filter(Boolean))).sort(),
 )
 
+const adminFilterCounts = computed(() => ({
+  all: nodes.value.length,
+  online: nodes.value.filter(online).length,
+  offline: nodes.value.filter(n => !online(n)).length,
+  highload: nodes.value.filter(n => (n.telemetry?.cpu_percent ?? 0) >= 80).length,
+  expiring: nodes.value.filter(n => {
+    const d = nodeValuation(n)?.remainingDays ?? daysUntilExpiry(n.metadata.expires_on)
+    return d !== null && d <= 7
+  }).length,
+}))
+
+const totalMonthlyTrafficAdmin = computed(() =>
+  nodes.value.reduce((acc, n) => acc + effectiveUsedBytes(n), 0),
+)
+const totalLiveRxAdmin = computed(() =>
+  nodes.value.reduce((acc, n) => acc + (n.telemetry?.network_rx_bps ?? 0), 0),
+)
+const totalLiveTxAdmin = computed(() =>
+  nodes.value.reduce((acc, n) => acc + (n.telemetry?.network_tx_bps ?? 0), 0),
+)
+const adminHealthRating = computed(() => {
+  if (nodes.value.length > 0 && onlineCount.value === nodes.value.length)
+    return { cls: 'ok', text: t('kpiAllHealthy') }
+  if (onlineCount.value === 0 && nodes.value.length > 0)
+    return { cls: 'danger', text: t('kpiAllOffline') }
+  return { cls: 'warn', text: t('kpiPartialWarn') }
+})
+
+function toggleSelectAllFiltered() {
+  const ids = filteredNodes.value.map(n => n.id)
+  if (ids.length && ids.every(id => selectedBatchIds.value.includes(id))) {
+    selectedBatchIds.value = []
+  } else {
+    selectedBatchIds.value = ids
+  }
+}
+
 const filteredNodes = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   const list = nodes.value.filter(n => {
+    if (adminFilter.value === 'online' && !online(n)) return false
+    if (adminFilter.value === 'offline' && online(n)) return false
+    if (adminFilter.value === 'highload' && (n.telemetry?.cpu_percent ?? 0) < 80) return false
+    if (adminFilter.value === 'expiring') {
+      const d = nodeValuation(n)?.remainingDays ?? daysUntilExpiry(n.metadata.expires_on)
+      if (d === null || d > 7) return false
+    }
     if (filterGroup.value && n.metadata.group_name !== filterGroup.value) return false
     if (filterTag.value && !n.metadata.tags.includes(filterTag.value)) return false
     if (!q) return true
@@ -733,6 +820,7 @@ async function loadSecurityData() {
 
 function switchTab(next: Tab) {
   tab.value = next
+  window.location.hash = next
   error.value = ''
   statusMsg.value = ''
   if (next === 'security') {
@@ -930,6 +1018,7 @@ async function removeNode(node: Node) {
 }
 
 async function rotate(node: Node) {
+  if (!window.confirm(t('confirmRotateToken', { id: node.metadata.name || node.id }))) return
   try {
     const r = await request(`/api/v1/nodes/${encodeURIComponent(node.id)}/token/rotate`, {
       method: 'POST',
@@ -937,6 +1026,7 @@ async function rotate(node: Node) {
     const result = (await r.json()) as { token: string }
     enrollmentId.value = node.id
     createdToken.value = result.token
+    pushToast(t('auditNodeTokenRotate'), 'success')
   } catch (e) {
     error.value = formatError(lang.value, e)
   }
@@ -1048,6 +1138,7 @@ async function submitImport() {
     error.value = t('importEmptyErr')
     return
   }
+  if (!window.confirm(t('confirmBackupImport'))) return
   importBusy.value = true
   try {
     JSON.parse(importJson.value)
@@ -1094,15 +1185,26 @@ onMounted(() => {
   }
   void loadSession()
   window.setInterval(() => {
-    now.value = Date.now()
+    if (!document.hidden) now.value = Date.now()
   }, 1000)
   window.setInterval(() => {
-    void refresh()
+    if (!document.hidden && loggedIn.value) void refresh()
   }, 15_000)
+  window.addEventListener('hashchange', () => {
+    const h = window.location.hash.replace(/^#/, '') as Tab
+    if (VALID_TABS.includes(h) && h !== tab.value) tab.value = h
+  })
 })
 </script>
 
 <template>
+  <div v-if="toasts.length" class="toast-stack" aria-live="polite">
+    <div v-for="item in toasts" :key="item.id" class="toast-item" :class="item.kind">
+      <span>{{ item.text }}</span>
+      <button type="button" class="mini" @click="dismissToast(item.id)">×</button>
+    </div>
+  </div>
+
   <PublicStatusView
     v-if="isPublicStatusRoute"
     :lang="lang"
@@ -1125,34 +1227,86 @@ onMounted(() => {
     </form>
   </main>
 
-  <main v-else class="shell">
-    <aside class="rail">
-      <div class="rail-icons">
-        <button type="button" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">▦</button>
-        <button type="button" :class="{ active: tab === 'ledger' }" :title="t('ledger')" @click="switchTab('ledger')">¥</button>
-        <button type="button" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">◎</button>
-        <button type="button" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">⚠</button>
-        <button type="button" :class="{ active: tab === 'tools' }" :title="t('tools')" @click="switchTab('tools')">⚙</button>
-        <button type="button" :class="{ active: tab === 'appearance' }" :title="t('appearance')" @click="switchTab('appearance')">◐</button>
-        <button type="button" :class="{ active: tab === 'security' }" :title="t('security')" @click="switchTab('security')">⛨</button>
-        <button type="button" :class="{ active: tab === 'backup' }" :title="t('backup')" @click="switchTab('backup')">⇪</button>
+  <main v-else class="shell-v2" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <strong>{{ t('brandName') }}</strong>
+        <button
+          type="button"
+          class="mini"
+          :title="sidebarCollapsed ? t('sidebarExpand') : t('sidebarCollapse')"
+          @click="toggleSidebar"
+        >
+          {{ sidebarCollapsed ? '»' : '«' }}
+        </button>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-group-title">{{ t('navGroupMonitor') }}</div>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'nodes' }" :title="t('nodes')" @click="switchTab('nodes')">
+          <span class="sb-ico">▦</span><span class="sb-label">{{ t('nodes') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'checks' }" :title="t('checks')" @click="switchTab('checks')">
+          <span class="sb-ico">◎</span><span class="sb-label">{{ t('checks') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'alerts' }" :title="t('alerts')" @click="switchTab('alerts')">
+          <span class="sb-ico">⚠</span><span class="sb-label">{{ t('alerts') }}</span>
+          <span v-if="alertSummary.active_count" class="sb-badge">{{ alertSummary.active_count }}</span>
+        </button>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-group-title">{{ t('navGroupAssets') }}</div>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'ledger' }" :title="t('ledger')" @click="switchTab('ledger')">
+          <span class="sb-ico">¥</span><span class="sb-label">{{ t('ledger') }}</span>
+        </button>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-group-title">{{ t('navGroupTools') }}</div>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'route' }" :title="t('navRouteTrace')" @click="switchTab('route')">
+          <span class="sb-ico">↝</span><span class="sb-label">{{ t('navRouteTrace') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'unlock' }" :title="t('navIpUnlock')" @click="switchTab('unlock')">
+          <span class="sb-ico">▶</span><span class="sb-label">{{ t('navIpUnlock') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'tools' }" :title="t('navTasks')" @click="switchTab('tools')">
+          <span class="sb-ico">⚙</span><span class="sb-label">{{ t('navTasks') }}</span>
+        </button>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-group-title">{{ t('navGroupSettings') }}</div>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'sanwang' }" :title="t('navSanwang')" @click="switchTab('sanwang')">
+          <span class="sb-ico">⇄</span><span class="sb-label">{{ t('navSanwang') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'status_policy' }" :title="t('navStatusPolicy')" @click="switchTab('status_policy')">
+          <span class="sb-ico">◉</span><span class="sb-label">{{ t('navStatusPolicy') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'appearance' }" :title="t('appearance')" @click="switchTab('appearance')">
+          <span class="sb-ico">◐</span><span class="sb-label">{{ t('appearance') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'security' }" :title="t('security')" @click="switchTab('security')">
+          <span class="sb-ico">⛨</span><span class="sb-label">{{ t('security') }}</span>
+        </button>
+        <button type="button" class="sidebar-item" :class="{ active: tab === 'backup' }" :title="t('backup')" @click="switchTab('backup')">
+          <span class="sb-ico">⇪</span><span class="sb-label">{{ t('backup') }}</span>
+        </button>
       </div>
     </aside>
+
+    <nav class="mobile-bottom-nav">
+      <button type="button" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')"><span>▦</span>{{ t('nodes') }}</button>
+      <button type="button" :class="{ active: tab === 'checks' || tab === 'alerts' }" @click="switchTab('alerts')"><span>⚠</span>{{ t('alerts') }}</button>
+      <button type="button" :class="{ active: tab === 'ledger' }" @click="switchTab('ledger')"><span>¥</span>{{ t('ledger') }}</button>
+      <button type="button" :class="{ active: tab === 'route' || tab === 'unlock' }" @click="switchTab('route')"><span>↝</span>{{ t('navGroupTools') }}</button>
+      <button type="button" :class="{ active: tab === 'appearance' || tab === 'sanwang' || tab === 'security' }" @click="switchTab('appearance')"><span>◐</span>{{ t('navGroupSettings') }}</button>
+    </nav>
 
     <section class="content">
       <header class="topbar">
         <div class="wordmark">{{ t('brandName') }} <span>{{ t('brandInfra') }}</span></div>
         <div class="top-nav">
-          <button type="button" class="nav-pill" :class="{ active: tab === 'nodes' }" @click="switchTab('nodes')">{{ t('nodes') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'ledger' }" @click="switchTab('ledger')">{{ t('ledger') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'checks' }" @click="switchTab('checks')">{{ t('checks') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'alerts' }" @click="switchTab('alerts')">
-            {{ t('alerts') }}<template v-if="alertSummary.active_count"> ({{ alertSummary.active_count }})</template>
-          </button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'tools' }" @click="switchTab('tools')">{{ t('tools') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'appearance' }" @click="switchTab('appearance')">{{ t('appearance') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'security' }" @click="switchTab('security')">{{ t('security') }}</button>
-          <button type="button" class="nav-pill" :class="{ active: tab === 'backup' }" @click="switchTab('backup')">{{ t('backup') }}</button>
           <a class="nav-pill" href="/status" target="_blank" rel="noopener">{{ t('publicStatus') }} ↗</a>
           <button type="button" class="text-button" @click="toggleTheme">{{ themeButtonLabel }}</button>
           <button type="button" class="text-button" @click="toggleLang">{{ t('langSwitch') }}</button>
@@ -1178,20 +1332,52 @@ onMounted(() => {
             <button class="refresh" @click="refresh">↻ {{ t('refresh') }}</button>
           </div>
 
-          <div class="summary-strip">
-            <span class="summary-item">{{ t('currentlyOnline') }} <strong class="green">{{ onlineCount }}/{{ nodes.length }}</strong></span>
-            <span class="summary-sep">·</span>
-            <span class="summary-item">{{ t('avgCpu') }} <strong>{{ cpuAverage }}%</strong></span>
-            <span class="summary-sep">·</span>
-            <span class="summary-item">{{ t('activeAlerts') }} <strong :class="alertSummary.firing_count ? 'red' : ''">{{ alertSummary.active_count }}</strong></span>
-            <span class="summary-sep">·</span>
-            <span class="summary-item">{{ t('monthlyCost') }} <strong>{{ monthlyCostSummary }}</strong></span>
-            <span class="summary-sep">·</span>
-            <span class="summary-item">{{ t('remainingTotalLabel') }} <strong>{{ remainingValueSummary }}</strong></span>
-            <template v-if="unpricedNodeCount > 0">
-              <span class="summary-sep">·</span>
-              <span class="summary-item"><small>{{ t('unpricedNodesTag', { n: unpricedNodeCount }) }}</small></span>
-            </template>
+          <!-- 6-card Glass KPI Row -->
+          <section class="kpi-row">
+            <article class="kpi-card">
+              <div class="kpi-label">
+                <span>{{ t('currentlyOnline') }}</span>
+                <span class="kpi-rating" :class="adminHealthRating.cls">{{ adminHealthRating.text }}</span>
+              </div>
+              <div class="kpi-val">{{ `${onlineCount} / ${nodes.length}` }}</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label"><span>{{ t('avgCpu') }}</span></div>
+              <div class="kpi-val">{{ `${cpuAverage}%` }}</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label"><span>{{ t('statusMonthly') }}</span></div>
+              <div class="kpi-val">{{ bytes(totalMonthlyTrafficAdmin) }}</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label"><span>{{ t('kpiLiveTraffic') }}</span></div>
+              <div class="kpi-val">{{ `↑ ${rate(totalLiveTxAdmin)}` }}</div>
+              <div class="kpi-sub">{{ `↓ ${rate(totalLiveRxAdmin)}` }}</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label"><span>{{ t('remainingTotalLabel') }}</span></div>
+              <div class="kpi-val">{{ remainingValueSummary }}</div>
+              <div class="kpi-sub">{{ `${t('monthlyCost')}: ${monthlyCostSummary}` }}</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label"><span>{{ t('kpiActiveAlerts') }}</span></div>
+              <div class="kpi-val" :class="alertSummary.firing_count ? 'red' : ''">{{ alertSummary.active_count }}</div>
+            </article>
+          </section>
+
+          <!-- Filter Pills + Card/List View Switch -->
+          <div class="filter-bar">
+            <div class="filter-pills">
+              <button type="button" class="filter-pill" :class="{ active: adminFilter === 'all' }" @click="adminFilter = 'all'">{{ t('filterAll') }} <b>{{ adminFilterCounts.all }}</b></button>
+              <button type="button" class="filter-pill" :class="{ active: adminFilter === 'online' }" @click="adminFilter = 'online'">{{ t('filterOnline') }} <b>{{ adminFilterCounts.online }}</b></button>
+              <button type="button" class="filter-pill" :class="{ active: adminFilter === 'offline' }" @click="adminFilter = 'offline'">{{ t('filterOffline') }} <b>{{ adminFilterCounts.offline }}</b></button>
+              <button type="button" class="filter-pill" :class="{ active: adminFilter === 'highload' }" @click="adminFilter = 'highload'">{{ t('filterHighLoad') }} <b>{{ adminFilterCounts.highload }}</b></button>
+              <button type="button" class="filter-pill" :class="{ active: adminFilter === 'expiring' }" @click="adminFilter = 'expiring'">{{ t('filterExpiring') }} <b>{{ adminFilterCounts.expiring }}</b></button>
+            </div>
+            <div class="filter-pills">
+              <button type="button" class="filter-pill" :class="{ active: adminViewMode === 'card' }" @click="setAdminViewMode('card')">{{ t('viewCard') }}</button>
+              <button type="button" class="filter-pill" :class="{ active: adminViewMode === 'list' }" @click="setAdminViewMode('list')">{{ t('viewList') }}</button>
+            </div>
           </div>
 
           <section class="panel">
@@ -1263,35 +1449,151 @@ onMounted(() => {
               </article>
             </div>
 
-            <!-- TABLE VIEW -->
+            <!-- CARD GRID VIEW (default, edit/actions directly visible on every card) -->
+            <div v-else-if="adminViewMode === 'card'" class="node-cards-grid" style="padding: 14px">
+              <div
+                v-for="node in filteredNodes"
+                :id="'admin-node-card-' + node.id"
+                :key="'acard-' + node.id"
+                class="node-card-wrap"
+                :class="{ 'is-expanded': expandedAdminIds.has(node.id) }"
+              >
+                <article
+                  class="node-glass-card"
+                  :class="{ 'is-offline-card': !online(node) }"
+                  @click="toggleNodeDetail(node)"
+                >
+                  <div class="nc-head">
+                    <div class="nc-title">
+                      <strong>
+                        <input
+                          type="checkbox"
+                          :checked="selectedBatchIds.includes(node.id)"
+                          @click.stop
+                          @change="toggleBatchSelect(node.id)"
+                        />
+                        <i class="status-dot" :class="node.status === 'suspected' ? 'is-suspected' : online(node) ? 'is-online' : 'is-offline'"></i>
+                        {{ node.metadata.name || node.telemetry?.hostname || node.id }}
+                      </strong>
+                      <small>
+                        {{ [node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet'), node.metadata.provider, nodeIpStackLabel(node), node.metadata.group_name ? `[${node.metadata.group_name}]` : ''].filter(Boolean).join(' · ') }}
+                      </small>
+                    </div>
+                    <div class="nc-actions" @click.stop>
+                      <button type="button" class="mini" @click="editNode(node)">{{ t('edit') }}</button>
+                      <button type="button" class="mini" @click="rotate(node)">{{ t('rotate') }}</button>
+                      <button type="button" class="mini danger" @click="removeNode(node)">{{ t('delete') }}</button>
+                    </div>
+                  </div>
+
+                  <div class="metric-2x2">
+                    <div class="m-tile">
+                      <div class="m-tile-head"><span>{{ t('colCpu') }}</span><b>{{ node.telemetry ? `${node.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</b></div>
+                      <div class="m-bar cpu" :class="node.telemetry ? barClass(node.telemetry.cpu_percent, true) : ''"><i :style="{ width: `${Math.min(100, node.telemetry?.cpu_percent ?? 0)}%` }"></i></div>
+                      <div class="m-tile-sub">{{ node.telemetry?.load_avg ? `${t('colLoad')} ${node.telemetry.load_avg[0].toFixed(2)}` : '—' }}</div>
+                    </div>
+                    <div class="m-tile">
+                      <div class="m-tile-head"><span>{{ t('colMemory') }}</span><b>{{ node.telemetry?.memory_total_bytes ? `${((node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100).toFixed(0)}%` : '—' }}</b></div>
+                      <div class="m-bar mem"><i :style="{ width: `${Math.min(100, node.telemetry?.memory_total_bytes ? (node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100 : 0)}%` }"></i></div>
+                      <div class="m-tile-sub">{{ node.telemetry?.memory_total_bytes ? `${bytes(node.telemetry.memory_used_bytes)}/${bytes(node.telemetry.memory_total_bytes)}` : '—' }}</div>
+                    </div>
+                    <div class="m-tile">
+                      <div class="m-tile-head"><span>{{ t('colStorage') }}</span><b>{{ node.telemetry?.disk_total_bytes ? `${((node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100).toFixed(0)}%` : '—' }}</b></div>
+                      <div class="m-bar disk"><i :style="{ width: `${Math.min(100, node.telemetry?.disk_total_bytes ? (node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100 : 0)}%` }"></i></div>
+                      <div class="m-tile-sub">{{ node.telemetry?.disk_total_bytes ? `${bytes(node.telemetry.disk_used_bytes)}/${bytes(node.telemetry.disk_total_bytes)}` : '—' }}</div>
+                    </div>
+                    <div class="m-tile">
+                      <div class="m-tile-head"><span>{{ t('colTraffic') }}</span><b>{{ bytes(effectiveUsedBytes(node)) }}</b></div>
+                      <div class="m-bar net"><i :style="{ width: `${Math.min(100, trafficPercent(node) ?? (effectiveUsedBytes(node) ? 35 : 0))}%` }"></i></div>
+                      <div class="m-tile-sub">
+                        {{ node.metadata.traffic_quota_bytes ? `/ ${bytes(node.metadata.traffic_quota_bytes)} (${trafficPercent(node)?.toFixed(0)}%)` : (node.telemetry ? `↑ ${rate(node.telemetry.network_tx_bps ?? 0)}` : '—') }}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="nc-substrip">
+                    <span>{{ node.telemetry ? `↑ ${rate(node.telemetry.network_tx_bps ?? 0)} ↓ ${rate(node.telemetry.network_rx_bps ?? 0)}` : '—' }}</span>
+                    <span v-if="nodeValuation(node)?.remainingValue != null">
+                      {{ t('remainingValuePair', { val: fmtMoney(nodeValuation(node)!.remainingValue!, nodeValuation(node)!.currency), days: formatExpiry(lang, nodeValuation(node)!.remainingDays) }) }}
+                    </span>
+                  </div>
+
+                  <div v-if="node.telemetry?.sanwang" class="nc-carriers" @click.stop>
+                    <span class="sw-seg-inline" role="group">
+                      <button type="button" :class="{ active: nodeSwVer(node) === 'v4' }" @click.stop="switchNodeSwVer(node, 'v4')">{{ t('swShortV4') }}</button>
+                      <button type="button" :class="{ active: nodeSwVer(node) === 'v6' }" :disabled="!nodeHasSanwangV6(node)" @click.stop="switchNodeSwVer(node, 'v6')">{{ t('swShortV6') }}</button>
+                    </span>
+                    <div class="nc-carrier-vals">
+                      <template v-if="nodeSwVer(node) === 'v6'">
+                        <span>{{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct_v6) }}</span>
+                        <span>{{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu_v6) }}</span>
+                        <span>{{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm_v6) }}</span>
+                      </template>
+                      <template v-else>
+                        <span>{{ t('carrierCt') }} {{ fmtCarrierCell(node.telemetry.sanwang.ct) }}</span>
+                        <span>{{ t('carrierCu') }} {{ fmtCarrierCell(node.telemetry.sanwang.cu) }}</span>
+                        <span>{{ t('carrierCm') }} {{ fmtCarrierCell(node.telemetry.sanwang.cm) }}</span>
+                      </template>
+                    </div>
+                  </div>
+                </article>
+
+                <div v-if="expandedAdminIds.has(node.id)" class="panel panel-body" style="margin-top: 8px">
+                  <div class="admin-expand-bar" style="margin-bottom: 10px">
+                    <div class="range-bar">
+                      <button v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)" :key="r" type="button" class="nav-pill" :class="{ active: nodeRange(node.id) === r }" @click="loadAdminNodeMetrics(node.id, r)">{{ r }}</button>
+                    </div>
+                    <button type="button" class="mini" @click="toggleNodeDetail(node)">{{ t('close') }}</button>
+                  </div>
+                  <div v-if="adminChartsMap[node.id]" class="charts-grid">
+                    <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].cpu" :fixed-max="100" :format-value="pct" />
+                    <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].mem" :fixed-max="100" :format-value="pct" />
+                    <MetricChart :title="t('chartNetTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].net" :format-value="rate" />
+                    <MetricChart :title="t('chartDiskIoTitle', { range: nodeRange(node.id) })" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].io" :format-value="rate" />
+                    <template v-if="adminChartsMap[node.id].swTimestamps.length">
+                      <MetricChart :title="t('chartSanwangLatencyTitle')" :timestamps="adminChartsMap[node.id].swTimestamps" :series="adminChartsMap[node.id].swLatency" :format-value="fmtMs" />
+                      <MetricChart :title="t('chartSanwangLossTitle')" :timestamps="adminChartsMap[node.id].swTimestamps" :series="adminChartsMap[node.id].swLoss" :fixed-max="100" :format-value="fmtLossPct" />
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TABLE VIEW (zero-overflow, sticky right actions) -->
             <div v-else class="table-wrap">
-              <table>
+              <table class="nodes-table">
                 <thead>
                   <tr>
-                    <th></th>
-                    <th>{{ t('colNode') }}</th>
+                    <th class="hide-sm">
+                      <input
+                        type="checkbox"
+                        :title="t('kpiSelectAll')"
+                        :checked="filteredNodes.length > 0 && filteredNodes.every(n => selectedBatchIds.includes(n.id))"
+                        @change="toggleSelectAllFiltered"
+                      />
+                    </th>
+                    <th class="col-node">{{ t('colNode') }}</th>
                     <th>{{ t('colStatus') }}</th>
-                    <th>{{ t('colCpu') }}</th>
-                    <th>{{ t('colMemory') }}</th>
-                    <th>{{ t('colStorage') }}</th>
-                    <th>{{ t('colLoad') }}</th>
-                    <th>{{ t('colNetwork') }}</th>
-                    <th>{{ t('colTraffic') }}</th>
-                    <th>{{ t('colExpiryCost') }}</th>
-                    <th>{{ t('colActions') }}</th>
+                    <th class="hide-sm">{{ t('colCpu') }}</th>
+                    <th class="hide-sm">{{ t('colMemory') }}</th>
+                    <th class="col-disk hide-sm">{{ t('colStorage') }}</th>
+                    <th class="col-net hide-sm">{{ t('colNetwork') }}</th>
+                    <th class="col-traffic hide-sm">{{ t('colTraffic') }}</th>
+                    <th class="hide-sm">{{ t('colExpiryCost') }}</th>
+                    <th class="col-actions">{{ t('colActions') }}</th>
                   </tr>
                 </thead>
                 <tbody>
                   <template v-for="node in filteredNodes" :key="node.id">
                   <tr :id="'admin-node-row-' + node.id">
-                    <td>
+                    <td class="hide-sm">
                       <input
                         type="checkbox"
                         :checked="selectedBatchIds.includes(node.id)"
                         @change="toggleBatchSelect(node.id)"
                       />
                     </td>
-                    <td class="clickable-cell" @click="toggleNodeDetail(node)">
+                    <td class="clickable-cell col-node" @click="toggleNodeDetail(node)">
                       <span class="node-name">
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                         <small v-if="nodeIpStackLabel(node)"> · {{ nodeIpStackLabel(node) }}</small>
@@ -1342,36 +1644,36 @@ onMounted(() => {
                         <i></i>{{ nodeStatusLabel(node) }}
                       </span>
                     </td>
-                    <td>
+                    <td class="hide-sm">
                       <template v-if="node.telemetry">
                         <div>{{ node.telemetry.cpu_percent.toFixed(1) }}%</div>
                         <div class="inline-bar"><div class="bar-fill" :class="barClass(node.telemetry.cpu_percent, true)" :style="{ width: `${Math.min(100, node.telemetry.cpu_percent)}%` }"></div></div>
+                        <small v-if="node.telemetry.load_avg">{{ `${t('colLoad')} ${node.telemetry.load_avg[0].toFixed(2)}` }}</small>
                       </template>
                       <template v-else>—</template>
                     </td>
-                    <td>
+                    <td class="hide-sm">
                       <template v-if="node.telemetry && node.telemetry.memory_total_bytes">
                         <div>{{ bytes(node.telemetry.memory_used_bytes) }} / {{ bytes(node.telemetry.memory_total_bytes) }}</div>
                         <div class="inline-bar"><div class="bar-fill" :class="barClass((node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100)" :style="{ width: `${Math.min(100, (node.telemetry.memory_used_bytes / node.telemetry.memory_total_bytes) * 100)}%` }"></div></div>
                       </template>
                       <template v-else>—</template>
                     </td>
-                    <td>
+                    <td class="col-disk hide-sm">
                       <template v-if="node.telemetry && node.telemetry.disk_total_bytes">
                         <div>{{ bytes(node.telemetry.disk_used_bytes) }} / {{ bytes(node.telemetry.disk_total_bytes) }}</div>
                         <div class="inline-bar"><div class="bar-fill" :class="barClass((node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100)" :style="{ width: `${Math.min(100, (node.telemetry.disk_used_bytes / node.telemetry.disk_total_bytes) * 100)}%` }"></div></div>
                       </template>
                       <template v-else>—</template>
                     </td>
-                    <td>{{ node.telemetry?.load_avg ? node.telemetry.load_avg[0].toFixed(2) : '—' }}</td>
-                    <td>
+                    <td class="col-net hide-sm">
                       <template v-if="node.telemetry">
                         ↓ {{ rate(node.telemetry.network_rx_bps ?? 0) }}<br />
                         <small>↑ {{ rate(node.telemetry.network_tx_bps ?? 0) }}</small>
                       </template>
                       <template v-else>—</template>
                     </td>
-                    <td>
+                    <td class="col-traffic hide-sm">
                       <div>
                         {{ bytes(effectiveUsedBytes(node)) }}
                         <small v-if="calibrationOffsetBytes(node) > 0"> · {{ t('calibrationBadge') }}</small>
@@ -1387,7 +1689,7 @@ onMounted(() => {
                         <small>/ {{ bytes(node.metadata.traffic_quota_bytes) }} ({{ trafficPercent(node)?.toFixed(0) }}%)</small>
                       </template>
                     </td>
-                    <td>
+                    <td class="hide-sm">
                       <template v-if="nodeValuation(node)">
                         <div v-if="nodeValuation(node)!.remainingValue != null">
                           <span :class="(nodeValuation(node)!.remainingDays ?? 99) < 7 ? 'red' : ''">
@@ -1416,15 +1718,17 @@ onMounted(() => {
                       </template>
                       <template v-else>—</template>
                     </td>
-                    <td>
-                      <button class="mini" @click="toggleNodeDetail(node)">{{ expandedAdminIds.has(node.id) ? '−' : '+' }} {{ t('details') }}</button>
-                      <button class="mini" @click="editNode(node)">{{ t('edit') }}</button>
-                      <button class="mini" @click="rotate(node)">{{ t('rotate') }}</button>
-                      <button class="mini danger" @click="removeNode(node)">{{ t('delete') }}</button>
+                    <td class="col-actions">
+                      <div class="actions-cell-wrap">
+                        <button class="mini" @click="toggleNodeDetail(node)">{{ expandedAdminIds.has(node.id) ? '−' : '+' }} {{ t('details') }}</button>
+                        <button class="mini" @click="editNode(node)">{{ t('edit') }}</button>
+                        <button class="mini" @click="rotate(node)">{{ t('rotate') }}</button>
+                        <button class="mini danger" @click="removeNode(node)">{{ t('delete') }}</button>
+                      </div>
                     </td>
                   </tr>
                   <tr class="expand-row">
-                    <td colspan="11">
+                    <td colspan="10">
                       <div class="admin-fold" :class="{ open: expandedAdminIds.has(node.id) }" :inert="!expandedAdminIds.has(node.id)">
                         <div>
                           <div v-if="expandedAdminIds.has(node.id)" class="admin-expand-inner">
@@ -1595,9 +1899,19 @@ onMounted(() => {
         <LedgerPanel :nodes="nodes" />
       </template>
 
-      <!-- CHECKS TAB -->
+      <!-- CHECKS TAB (decomposed) -->
       <template v-else-if="tab === 'checks'">
-        <ChecksPanel :request="request" @changed="refresh" />
+        <ChecksPanel :request="request" section="checks" @changed="refresh" />
+      </template>
+
+      <!-- SANWANG & THRESHOLDS TAB -->
+      <template v-else-if="tab === 'sanwang'">
+        <ChecksPanel :request="request" section="sanwang" @changed="refresh" />
+      </template>
+
+      <!-- PUBLIC STATUS POLICY & ANNOUNCEMENTS TAB -->
+      <template v-else-if="tab === 'status_policy'">
+        <ChecksPanel :request="request" section="status_policy" @changed="refresh" />
       </template>
 
       <!-- ALERTS TAB -->
@@ -1605,7 +1919,25 @@ onMounted(() => {
         <AlertsPanel :request="request" :node-ids="nodes.map(n => n.id)" @changed="refresh" />
       </template>
 
-      <!-- P2 TOOLS TAB -->
+      <!-- PER-NODE ROUTE TRACE TAB -->
+      <template v-else-if="tab === 'route'">
+        <DiagPanel
+          :request="request"
+          mode="route"
+          :nodes="nodes.map(n => ({ id: n.id, name: n.metadata.name || n.id, online: online(n) }))"
+        />
+      </template>
+
+      <!-- PER-NODE IP UNLOCK TAB -->
+      <template v-else-if="tab === 'unlock'">
+        <DiagPanel
+          :request="request"
+          mode="unlock"
+          :nodes="nodes.map(n => ({ id: n.id, name: n.metadata.name || n.id, online: online(n) }))"
+        />
+      </template>
+
+      <!-- PRESET TASKS & YAML/TOKENS TAB -->
       <template v-else-if="tab === 'tools'">
         <ToolsPanel :request="request" :current-theme="theme" @set-theme="setTheme" />
       </template>
@@ -1707,13 +2039,15 @@ onMounted(() => {
         </section>
       </template>
 
-      <!-- APPEARANCE TAB -->
-      <AppearancePanel
-        v-else-if="tab === 'appearance'"
-        :request="request"
-        :csrf="csrf"
-        @updated="onAppearanceUpdated"
-      />
+      <!-- APPEARANCE TAB (merged with Theme Packs) -->
+      <template v-else-if="tab === 'appearance'">
+        <AppearancePanel
+          :request="request"
+          :csrf="csrf"
+          @updated="onAppearanceUpdated"
+        />
+        <Themes :request="request" :current="theme" @select="setTheme" />
+      </template>
 
       <!-- BACKUP TAB -->
       <template v-else-if="tab === 'backup'">

@@ -1,3 +1,5 @@
+mod diag;
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use nodvanta_common::{
@@ -247,6 +249,17 @@ async fn main() -> Result<()> {
                         *guard = hb.sanwang_targets;
                         drop(guard);
                         sanwang_notify.notify_one();
+                    } else {
+                        drop(guard);
+                    }
+                    for job in hb.diag_jobs {
+                        let c = client.clone();
+                        let s = endpoint.clone();
+                        let nid = node_id.clone();
+                        let tok = token.clone();
+                        tokio::spawn(async move {
+                            diag::execute_and_report(c, s, nid, tok, job).await;
+                        });
                     }
                 }
             }

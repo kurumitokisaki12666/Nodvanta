@@ -168,9 +168,66 @@ impl Default for SanwangTargetsConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiagJobRequest {
+    pub id: i64,
+    pub kind: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RouteHop {
+    pub hop: u8,
+    pub ip: String,
+    pub rtt_ms: Option<f64>,
+    #[serde(default)]
+    pub asn: Option<String>,
+    #[serde(default)]
+    pub org: Option<String>,
+    #[serde(default)]
+    pub carrier: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RouteTracePayload {
+    pub target: String,
+    pub tool: String,
+    #[serde(default)]
+    pub hops: Vec<RouteHop>,
+    #[serde(default)]
+    pub route_type: String,
+    #[serde(default)]
+    pub route_evidence: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub tested_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnlockServiceResult {
+    pub service: String,
+    /// "unlocked" | "originals_only" | "blocked" | "unknown"
+    pub status: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IpUnlockPayload {
+    #[serde(default)]
+    pub egress_ip: Option<String>,
+    #[serde(default)]
+    pub services: Vec<UnlockServiceResult>,
+    pub tested_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeartbeatResponse {
     pub sanwang_targets: SanwangTargetsConfig,
+    #[serde(default)]
+    pub diag_jobs: Vec<DiagJobRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

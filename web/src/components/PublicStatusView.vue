@@ -6,6 +6,7 @@ import {
   formatError,
   formatExpiry,
   translate,
+  translateCityName,
   translateStatus,
   translateThemeName,
   type Lang,
@@ -308,6 +309,16 @@ const charts = computed(() =>
 const isZh = computed(() => props.lang === 'zh')
 
 const mapVisible = ref(false)
+const statusViewMode = ref<'card' | 'list' | 'map'>(
+  localStorage.getItem('nodvanta_status_view') === 'list' ? 'list' : 'card',
+)
+function setStatusViewMode(m: 'card' | 'list' | 'map') {
+  statusViewMode.value = m
+  mapVisible.value = m === 'map'
+  if (m !== 'map') localStorage.setItem('nodvanta_status_view', m)
+}
+const statusFilter = ref<'all' | 'online' | 'offline' | 'highload' | 'expiring'>('all')
+const statusGroupFilter = ref('')
 const statusQuery = ref('')
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const themeLabel = computed(() => translateThemeName(props.lang, props.theme))
@@ -392,17 +403,45 @@ function anomalyClass(n: PublicNode): string {
   return ''
 }
 
+const statusGroups = computed(() =>
+  Array.from(new Set((data.value?.nodes ?? []).map((n) => n.group_name).filter(Boolean))).sort(),
+)
+
+const statusCounts = computed(() => {
+  const all = data.value?.nodes ?? []
+  return {
+    all: all.length,
+    online: all.filter((n) => n.status === 'online').length,
+    offline: all.filter((n) => n.status !== 'online').length,
+    highload: all.filter((n) => (n.cpu_percent ?? 0) >= 80 || (n.mem_percent ?? 0) >= 85).length,
+    expiring: all.filter((n) => n.days_until_expiry != null && n.days_until_expiry <= 7).length,
+  }
+})
+
+const healthRating = computed(() => {
+  const total = data.value?.summary.total_nodes ?? 0
+  const on = data.value?.summary.online_nodes ?? 0
+  if (total > 0 && on === total) return { cls: 'ok', text: t('kpiAllHealthy') }
+  if (on === 0 && total > 0) return { cls: 'danger', text: t('kpiAllOffline') }
+  return { cls: 'warn', text: t('kpiPartialWarn') }
+})
+
 const sortedNodes = computed(() => {
   if (!data.value) return []
   const q = statusQuery.value.trim().toLowerCase()
-  const list = q
-    ? data.value.nodes.filter((n) =>
-        [n.name, n.id, n.region, n.provider ?? '', n.group_name]
-          .join(' ')
-          .toLowerCase()
-          .includes(q),
-      )
-    : data.value.nodes
+  let list = data.value.nodes
+  if (statusFilter.value === 'online') list = list.filter((n) => n.status === 'online')
+  else if (statusFilter.value === 'offline') list = list.filter((n) => n.status !== 'online')
+  else if (statusFilter.value === 'highload')
+    list = list.filter((n) => (n.cpu_percent ?? 0) >= 80 || (n.mem_percent ?? 0) >= 85)
+  else if (statusFilter.value === 'expiring')
+    list = list.filter((n) => n.days_until_expiry != null && n.days_until_expiry <= 7)
+  if (statusGroupFilter.value) list = list.filter((n) => n.group_name === statusGroupFilter.value)
+  if (q) {
+    list = list.filter((n) =>
+      [n.name, n.id, n.region, n.provider ?? '', n.group_name].join(' ').toLowerCase().includes(q),
+    )
+  }
   return [...list].sort((a, b) => {
     const diff = anomalyRank(a) - anomalyRank(b)
     if (diff !== 0) return diff
@@ -488,14 +527,9 @@ const activeSanwangMode = computed(() => {
   return (first || 'icmp').toUpperCase()
 })
 
-const activeSanwangCityLabel = computed(() => {
-  const c = data.value?.sanwang_city || 'guangzhou'
-  if (c === 'guangzhou') return t('sanwangCityGuangzhou')
-  if (c === 'shanghai') return t('sanwangCityShanghai')
-  if (c === 'beijing') return t('sanwangCityBeijing')
-  if (c === 'chengdu') return t('sanwangCityChengdu')
-  return t('sanwangCityCustom')
-})
+const activeSanwangCityLabel = computed(() =>
+  translateCityName(props.lang, data.value?.sanwang_city || 'guangzhou'),
+)
 
 function buildSanwangChart(series: SanwangSeries | undefined, ver: SanwangIpVer = 'v4') {
   if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
@@ -699,6 +733,73 @@ onUnmounted(() => {
         </div>
       </section>
 
+      <!-- 6-card Glass KPI Row -->
+      <section class="kpi-row" style="margin-top: 14px">
+        <article class="kpi-card">
+          <div class="kpi-label">
+            <span>{{ t('statusOnline') }}</span>
+            <span class="kpi-rating" :class="healthRating.cls">{{ healthRating.text }}</span>
+          </div>
+          <div class="kpi-val">{{ `${data.summary.online_nodes} / ${data.summary.total_nodes}` }}</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label"><span>{{ t('avgCpu') }}</span></div>
+          <div class="kpi-val">{{ percent(data.summary.avg_cpu_percent) }}</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label"><span>{{ t('avgRam') }}</span></div>
+          <div class="kpi-val">{{ percent(data.summary.avg_mem_percent) }}</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label"><span>{{ t('statusMonthly') }}</span></div>
+          <div class="kpi-val">{{ fmtBytes(data.summary.total_monthly_traffic_bytes, true) }}</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label"><span>{{ t('kpiLiveTraffic') }}</span></div>
+          <div class="kpi-val">{{ `↑ ${fmtRate(data.summary.total_tx_bps, true)}` }}</div>
+          <div class="kpi-sub">{{ `↓ ${fmtRate(data.summary.total_rx_bps, true)}` }}</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label"><span>{{ t('remainingTotalLabel') }}</span></div>
+          <div class="kpi-val">
+            {{
+              data.summary.remaining_value_by_currency && Object.keys(data.summary.remaining_value_by_currency).length
+                ? formatCurrencyMap(data.summary.remaining_value_by_currency)
+                : '—'
+            }}
+          </div>
+          <div v-if="data.summary.monthly_cost_by_currency && Object.keys(data.summary.monthly_cost_by_currency).length" class="kpi-sub">
+            {{ `${t('monthlyCost')}: ${formatCurrencyMap(data.summary.monthly_cost_by_currency)}` }}
+          </div>
+        </article>
+      </section>
+
+      <!-- Filter Pill Bar + View Toggle -->
+      <div class="filter-bar">
+        <div class="filter-pills">
+          <button type="button" class="filter-pill" :class="{ active: statusFilter === 'all' && !statusGroupFilter }" @click="statusFilter = 'all'; statusGroupFilter = ''">{{ t('filterAll') }} <b>{{ statusCounts.all }}</b></button>
+          <button type="button" class="filter-pill" :class="{ active: statusFilter === 'online' }" @click="statusFilter = 'online'">{{ t('filterOnline') }} <b>{{ statusCounts.online }}</b></button>
+          <button type="button" class="filter-pill" :class="{ active: statusFilter === 'offline' }" @click="statusFilter = 'offline'">{{ t('filterOffline') }} <b>{{ statusCounts.offline }}</b></button>
+          <button type="button" class="filter-pill" :class="{ active: statusFilter === 'highload' }" @click="statusFilter = 'highload'">{{ t('filterHighLoad') }} <b>{{ statusCounts.highload }}</b></button>
+          <button type="button" class="filter-pill" :class="{ active: statusFilter === 'expiring' }" @click="statusFilter = 'expiring'">{{ t('filterExpiring') }} <b>{{ statusCounts.expiring }}</b></button>
+          <button
+            v-for="g in statusGroups"
+            :key="g"
+            type="button"
+            class="filter-pill"
+            :class="{ active: statusGroupFilter === g }"
+            @click="statusGroupFilter = statusGroupFilter === g ? '' : g"
+          >
+            {{ g }}
+          </button>
+        </div>
+        <div class="filter-pills">
+          <button type="button" class="filter-pill" :class="{ active: statusViewMode === 'card' }" @click="setStatusViewMode('card')">{{ t('viewCard') }}</button>
+          <button type="button" class="filter-pill" :class="{ active: statusViewMode === 'list' }" @click="setStatusViewMode('list')">{{ t('viewList') }}</button>
+          <button type="button" class="filter-pill" :class="{ active: statusViewMode === 'map' }" @click="setStatusViewMode('map')">{{ t('statusMapBtn') }}</button>
+        </div>
+      </div>
+
       <div v-if="!sortedNodes.length" class="panel empty">
         <strong>{{ t('statusNoPublicNodes') }}</strong>
       </div>
@@ -720,16 +821,149 @@ onUnmounted(() => {
               <button @click="collapseAllNodes">{{ t('collapseAllBtn') }}</button>
               <button :aria-pressed="allNodesOnV4" @click="switchAllNodesVer('v4')">{{ t('swAllV4Btn') }}</button>
               <button :aria-pressed="allNodesOnV6" @click="switchAllNodesVer('v6')">{{ t('swAllV6Btn') }}</button>
-              <button :aria-pressed="!mapVisible" @click="mapVisible = false">{{ t('statusListBtn') }}</button>
-              <button :aria-pressed="mapVisible" @click="mapVisible = true">{{ t('statusMapBtn') }}</button>
             </nav>
             <span class="totals"
               >↑ {{ fmtRate(data.summary.total_tx_bps, true) }}　↓
               {{ fmtRate(data.summary.total_rx_bps, true) }}</span
             >
           </div>
-          <RegionMap v-if="mapVisible" :nodes="sortedNodes" :zh="isZh" :warning="thresholds.disk_warn_percent" />
-          <article v-show="!mapVisible" v-for="n in sortedNodes" :id="'node-row-' + n.id" :key="n.id" :class="anomalyClass(n)">
+          <RegionMap v-if="statusViewMode === 'map'" :nodes="sortedNodes" :zh="isZh" :warning="thresholds.disk_warn_percent" />
+
+          <!-- GLASS CARD GRID VIEW (default) -->
+          <div v-show="statusViewMode === 'card'" class="node-cards-grid">
+            <div
+              v-for="n in sortedNodes"
+              :id="'node-card-' + n.id"
+              :key="'card-' + n.id"
+              class="node-card-wrap"
+              :class="{ 'is-expanded': expandedIds.has(n.id) }"
+            >
+              <article
+                class="node-glass-card"
+                :class="{ 'is-offline-card': n.status !== 'online' }"
+                @click="toggleExpand(n.id)"
+              >
+                <div class="nc-head">
+                  <div class="nc-title">
+                    <strong>
+                      <i class="status-dot" :class="statusDotClass(n.status)"></i>
+                      {{ n.name }}
+                    </strong>
+                    <small>
+                      {{
+                        [
+                          vis.show_region ? n.region : '',
+                          vis.show_provider ? n.provider : '',
+                          n.group_name,
+                          stackBadge(n.ip_stack),
+                          n.uptime_seconds != null ? `${t('statusUpPrefix')} ${fmtUptime(n.uptime_seconds, true)}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || statusText(n.status)
+                      }}
+                    </small>
+                  </div>
+                  <div class="nc-actions">
+                    <span class="chevron">{{ expandedIds.has(n.id) ? '−' : '+' }}</span>
+                  </div>
+                </div>
+
+                <!-- 2x2 Semantic Metric Grid (CPU Blue / Mem Teal / Disk Orange / Traffic Purple) -->
+                <div class="metric-2x2">
+                  <div class="m-tile">
+                    <div class="m-tile-head"><span>{{ t('colCpu') }}</span><b>{{ percent(n.cpu_percent) }}</b></div>
+                    <div class="m-bar cpu" :class="barLevel(n.cpu_percent)"><i :style="{ width: `${Math.min(100, n.cpu_percent ?? 0)}%` }"></i></div>
+                    <div class="m-tile-sub">{{ n.load_avg ? `${t('colLoad')} ${n.load_avg[0].toFixed(2)}` : '—' }}</div>
+                  </div>
+                  <div class="m-tile">
+                    <div class="m-tile-head"><span>{{ t('statusRam') }}</span><b>{{ percent(n.mem_percent) }}</b></div>
+                    <div class="m-bar mem" :class="barLevel(n.mem_percent)"><i :style="{ width: `${Math.min(100, n.mem_percent ?? 0)}%` }"></i></div>
+                    <div class="m-tile-sub">{{ n.mem_total_bytes ? `${fmtBytes(n.mem_used_bytes, true)}/${fmtBytes(n.mem_total_bytes, true)}` : '—' }}</div>
+                  </div>
+                  <div class="m-tile">
+                    <div class="m-tile-head"><span>{{ t('statusDisk') }}</span><b>{{ percent(n.disk_percent) }}</b></div>
+                    <div class="m-bar disk" :class="barLevel(n.disk_percent, false, thresholds.disk_warn_percent, thresholds.disk_danger_percent)"><i :style="{ width: `${Math.min(100, n.disk_percent ?? 0)}%` }"></i></div>
+                    <div class="m-tile-sub">{{ n.disk_total_bytes ? `${fmtBytes(n.disk_used_bytes, true)}/${fmtBytes(n.disk_total_bytes, true)}` : '—' }}</div>
+                  </div>
+                  <div class="m-tile">
+                    <div class="m-tile-head"><span>{{ t('statusMonthlyShort') }}</span><b>{{ fmtBytes(n.monthly_traffic?.total_bytes, true) }}</b></div>
+                    <div class="m-bar net"><i :style="{ width: `${Math.min(100, trafficPct(n.monthly_traffic) ?? (n.monthly_traffic?.total_bytes ? 35 : 0))}%` }"></i></div>
+                    <div class="m-tile-sub">
+                      {{
+                        n.monthly_traffic?.quota_bytes
+                          ? `/ ${fmtBytes(n.monthly_traffic.quota_bytes, true)} (${percent(trafficPct(n.monthly_traffic))})`
+                          : `↑ ${fmtRate(n.network_tx_bps, true)} ↓ ${fmtRate(n.network_rx_bps, true)}`
+                      }}
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Substrip: Live Speed + Expiry / Remaining Value -->
+                <div class="nc-substrip">
+                  <span>{{ `↑ ${fmtRate(n.network_tx_bps, true)}  ↓ ${fmtRate(n.network_rx_bps, true)}` }}</span>
+                  <span v-if="vis.show_expiry || vis.show_remaining_value">
+                    <template v-if="vis.show_remaining_value && n.valuation?.remaining_value != null">
+                      {{ t('remainingValueShort', { val: fmtMoney(n.valuation.remaining_value, n.valuation.currency) }) }}
+                    </template>
+                    <template v-if="vis.show_expiry && n.days_until_expiry != null">
+                      · {{ fmtExpiry(n.days_until_expiry, true) }}
+                    </template>
+                  </span>
+                </div>
+
+                <!-- Bottom Three-Carrier Row with Independent v4/v6 + Sparkline -->
+                <div v-if="vis.show_sanwang" class="nc-carriers" @click.stop>
+                  <span class="sw-seg-inline" role="group">
+                    <button type="button" :class="{ active: nodeVer(n) === 'v4' }" @click.stop="switchNodeVer(n, 'v4')">{{ t('swShortV4') }}</button>
+                    <button type="button" :class="{ active: nodeVer(n) === 'v6' }" :disabled="!nodeHasV6(n)" @click.stop="switchNodeVer(n, 'v6')">{{ t('swShortV6') }}</button>
+                    <small class="sw-city-tag">{{ activeSanwangCityLabel }}</small>
+                  </span>
+                  <div class="nc-carrier-vals">
+                    <span v-for="key in carriers" :key="'cc-' + key + '-' + nodeVer(n)">
+                      <small>{{ carrierName(key) }}</small>
+                      <template v-if="activeCarrier(n, key)">
+                        <b :class="latencyClass(activeCarrier(n, key)?.avg_ms)"> {{ fmtLatency(activeCarrier(n, key)?.avg_ms) }}</b>
+                        <small :class="lossClass(activeCarrier(n, key)?.loss_percent)">/{{ fmtLoss(activeCarrier(n, key)?.loss_percent) }}</small>
+                      </template>
+                      <b v-else> —</b>
+                    </span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Inline 2-Column Expanded Detail Panel below Card -->
+              <div v-if="expandedIds.has(n.id)" class="panel panel-body" style="margin-top: 8px">
+                <div class="admin-expand-bar" style="margin-bottom: 10px">
+                  <nav class="range-picker">
+                    <button
+                      v-for="range in ['1h', '6h', '24h', '7d', '30d']"
+                      :key="range"
+                      :aria-pressed="(ranges[n.id] || '24h') === range"
+                      @click="loadHistory(n.id, range)"
+                    >
+                      {{ range }}
+                    </button>
+                  </nav>
+                  <span v-if="n.sanwang" class="sw-seg-inline" role="group">
+                    <button type="button" :class="{ active: nodeVer(n) === 'v4' }" @click="switchNodeVer(n, 'v4')">{{ t('swShortV4') }}</button>
+                    <button type="button" :class="{ active: nodeVer(n) === 'v6' }" :disabled="!nodeHasV6(n)" @click="switchNodeVer(n, 'v6')">{{ t('swShortV6') }}</button>
+                  </span>
+                </div>
+                <div v-if="charts[n.id]" class="histories">
+                  <MetricChart :title="t('statusCpuChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[0]]" :fixed-max="100" :format-value="fmtPctVal" />
+                  <MetricChart :title="t('statusRamChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[1]]" :fixed-max="100" :format-value="fmtPctVal" />
+                  <MetricChart :title="t('statusNetworkChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="charts[n.id].rates" :format-value="(v) => fmtRate(v, true)" />
+                  <MetricChart :title="t('chartDiskIoTitle', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="charts[n.id].io" :format-value="(v) => fmtRate(v, true)" />
+                  <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
+                    <MetricChart :title="t('statusLatencyChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].carriers.timestamps" :series="charts[n.id].carriers.latencySeries" :format-value="fmtMsVal" />
+                    <MetricChart :title="t('statusLossChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].carriers.timestamps" :series="charts[n.id].carriers.lossSeries" :fixed-max="100" :format-value="fmtPctVal" />
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <article v-show="statusViewMode === 'list'" v-for="n in sortedNodes" :id="'node-row-' + n.id" :key="n.id" :class="anomalyClass(n)">
             <div
               class="node-line"
               role="button"

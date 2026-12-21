@@ -2,13 +2,15 @@
 import { computed, onMounted, ref } from 'vue'
 import Locations from './Locations.vue'
 import MetricChart from './MetricChart.vue'
-import { formatError, translateSeverity, translateStatus, useI18n } from '../i18n'
+import { formatError, translateCityName, translateSeverity, translateStatus, useI18n } from '../i18n'
+import { pushToast } from '../toast'
 import {
   ALL_VERIFIED_V4_PRESETS,
   ALL_VERIFIED_V6_PRESETS,
   SANWANG_CITY_BUNDLES,
   findCityBundle,
   type SanwangCityBundle,
+  type SanwangRegionId,
 } from '../sanwangPresets'
 
 type ServiceCheck = {
@@ -51,7 +53,50 @@ type Incident = {
 
 const props = defineProps<{
   request: (path: string, init?: RequestInit) => Promise<Response>
+  section?: 'all' | 'checks' | 'sanwang' | 'status_policy'
 }>()
+const showChecks = computed(() => !props.section || props.section === 'all' || props.section === 'checks')
+const showSanwang = computed(() => !props.section || props.section === 'all' || props.section === 'sanwang')
+const showStatusPolicy = computed(() => !props.section || props.section === 'all' || props.section === 'status_policy')
+
+const cityRegionFilter = ref<'all' | SanwangRegionId>('all')
+const citySearch = ref('')
+
+const filteredCityBundles = computed(() => {
+  const q = citySearch.value.trim().toLowerCase()
+  return SANWANG_CITY_BUNDLES.filter((b) => {
+    if (cityRegionFilter.value !== 'all' && b.region !== cityRegionFilter.value) return false
+    if (!q) return true
+    const hay = [
+      b.id,
+      translateCityName(lang.value, b.id),
+      b.v4.ct,
+      b.v4.cu,
+      b.v4.cm,
+      b.v6.ct,
+      b.v6.cu,
+      b.v6.cm,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return hay.includes(q)
+  })
+})
+
+const hasUnsavedProbeChanges = computed(() => {
+  const s = settings.value
+  const p = probeSettings.value
+  return (
+    (s.sanwang_city || 'guangzhou') !== p.sanwang_city ||
+    (s.sanwang_mode || 'icmp') !== p.sanwang_mode ||
+    (s.sanwang_ct_target ?? '202.96.128.86') !== p.sanwang_ct_target ||
+    (s.sanwang_cu_target ?? '210.21.4.130') !== p.sanwang_cu_target ||
+    (s.sanwang_cm_target ?? '211.136.192.6') !== p.sanwang_cm_target ||
+    (s.sanwang_ct_v6_target ?? '240e:1f:1::1') !== p.sanwang_ct_v6_target ||
+    (s.sanwang_cu_v6_target ?? '') !== p.sanwang_cu_v6_target ||
+    (s.sanwang_cm_v6_target ?? '2409:8057:5c00:30::6') !== p.sanwang_cm_v6_target
+  )
+})
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
 const { lang, t } = useI18n()
@@ -103,11 +148,7 @@ const probeSettings = ref({
 })
 
 function cityLabel(id: string): string {
-  if (id === 'guangzhou') return t('sanwangCityGuangzhou')
-  if (id === 'shanghai') return t('sanwangCityShanghai')
-  if (id === 'beijing') return t('sanwangCityBeijing')
-  if (id === 'chengdu') return t('sanwangCityChengdu')
-  return t('sanwangCityCustom')
+  return translateCityName(lang.value, id)
 }
 
 function selectCityBundle(bundle: SanwangCityBundle) {
@@ -311,6 +352,7 @@ async function saveProbeSettings() {
     })
     Object.assign(settings.value, probeSettings.value)
     msg.value = t('sanwangCitySwitchedSaved')
+    pushToast(t('sanwangCitySwitchedSaved'), 'success')
   } catch (e) {
     err.value = formatError(lang.value, e)
   }
@@ -392,7 +434,7 @@ onMounted(() => {
   <p v-if="msg" class="notice ok">{{ msg }}</p>
 
   <!-- STATUS PAGE, PRIVACY & SSRF SETTINGS -->
-  <section class="panel panel-body">
+  <section v-if="showStatusPolicy" class="panel panel-body">
     <div class="eyebrow">{{ t('policiesEyebrow') }}</div>
     <h2>{{ t('policiesHeading') }}</h2>
     <p class="hint">{{ t('policiesHint') }}</p>
@@ -415,6 +457,9 @@ onMounted(() => {
       <button class="nav-pill" :class="{ active: settings.public_show_sanwang !== 'false' }" @click="toggleSetting('public_show_sanwang', true)">
         {{ t('policyShowSanwang', { state: settings.public_show_sanwang !== 'false' ? t('stateShow') : t('stateHide') }) }}
       </button>
+      <button class="nav-pill" :class="{ active: settings.public_show_unlock === 'true' }" @click="toggleSetting('public_show_unlock', false)">
+        {{ t('diagPublicShowUnlock', { state: settings.public_show_unlock === 'true' ? t('stateShow') : t('stateHide') }) }}
+      </button>
       <button class="nav-pill" :class="{ active: settings.allow_private_checks === 'true' }" @click="toggleSetting('allow_private_checks', false)">
         {{ t('policyAllowPrivate', { state: settings.allow_private_checks === 'true' ? t('stateAllowed') : t('stateBlocked') }) }}
       </button>
@@ -423,16 +468,32 @@ onMounted(() => {
   </section>
 
   <!-- SANWANG TARGETS & VISUAL THRESHOLDS -->
-  <section class="panel panel-body">
-    <div class="eyebrow">{{ t('sanwangConfigEyebrow') }}</div>
-    <h2>{{ t('sanwangConfigHeading') }}</h2>
+  <section v-if="showSanwang" class="panel panel-body">
+    <div class="appearance-toolbar">
+      <div>
+        <div class="eyebrow">{{ t('sanwangConfigEyebrow') }}</div>
+        <h2>{{ t('sanwangConfigHeading') }}</h2>
+      </div>
+      <span v-if="hasUnsavedProbeChanges" class="unsaved-badge">{{ t('unsavedChangesTag') }}</span>
+    </div>
     <p class="hint">{{ t('sanwangCityBundleHint') }}</p>
     <form class="sec-form" @submit.prevent="saveProbeSettings">
       <div class="city-bundle-section">
-        <div class="eyebrow" style="margin-bottom: 8px">{{ t('sanwangCityBundleTitle') }}</div>
+        <div class="filter-bar" style="margin-top: 8px">
+          <div class="filter-pills">
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'all' }" @click="cityRegionFilter = 'all'">{{ t('cityRegionAll') }} <b>{{ SANWANG_CITY_BUNDLES.length }}</b></button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'south' }" @click="cityRegionFilter = 'south'">{{ t('cityRegionSouth') }}</button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'east' }" @click="cityRegionFilter = 'east'">{{ t('cityRegionEast') }}</button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'north' }" @click="cityRegionFilter = 'north'">{{ t('cityRegionNorth') }}</button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'central' }" @click="cityRegionFilter = 'central'">{{ t('cityRegionCentral') }}</button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'southwest' }" @click="cityRegionFilter = 'southwest'">{{ t('cityRegionSouthwest') }}</button>
+            <button type="button" class="filter-pill" :class="{ active: cityRegionFilter === 'northwest' }" @click="cityRegionFilter = 'northwest'">{{ t('cityRegionNorthwest') }}</button>
+          </div>
+          <input v-model="citySearch" type="search" :placeholder="t('citySearchPh')" style="width: 190px" />
+        </div>
         <div class="city-bundle-grid">
           <button
-            v-for="b in SANWANG_CITY_BUNDLES"
+            v-for="b in filteredCityBundles"
             :key="b.id"
             type="button"
             class="city-bundle-card"
@@ -444,7 +505,7 @@ onMounted(() => {
               <span v-if="b.id === 'guangzhou'" class="city-default-badge">{{ t('sanwangCityDefaultTag') }}</span>
             </div>
             <div class="city-bundle-meta">
-              <span>{{ `${t('swShortV4')}: ${b.v4.ct} · ${b.v4.cu} · ${b.v4.cm}` }}</span>
+              <span>{{ `${t('swShortV4')}: ${b.v4.ct || t('sanwangMissingV6Note')} · ${b.v4.cu || t('sanwangMissingV6Note')} · ${b.v4.cm || t('sanwangMissingV6Note')}` }}</span>
               <span>{{ `${t('swShortV6')}: ${b.v6.ct || t('sanwangMissingV6Note')} · ${b.v6.cu || t('sanwangMissingV6Note')} · ${b.v6.cm || t('sanwangMissingV6Note')}` }}</span>
             </div>
           </button>
@@ -522,7 +583,7 @@ onMounted(() => {
   </section>
 
   <!-- ADD CHECK -->
-  <section class="panel panel-body">
+  <section v-if="showChecks" class="panel panel-body">
     <div class="eyebrow">{{ t('syntheticChecksEyebrow') }}</div>
     <h2>{{ t('addCheckHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createCheck">
@@ -554,31 +615,33 @@ onMounted(() => {
           <tr>
             <th>{{ t('colName') }}</th>
             <th>{{ t('colType') }}</th>
-            <th>{{ t('colTarget') }}</th>
+            <th class="hide-sm">{{ t('colTarget') }}</th>
             <th>{{ t('colStatus') }}</th>
-            <th>{{ t('colLatency') }}</th>
-            <th>{{ t('colSslDays') }}</th>
-            <th>{{ t('colMessage') }}</th>
-            <th>{{ t('colActions') }}</th>
+            <th class="hide-sm">{{ t('colLatency') }}</th>
+            <th class="hide-sm">{{ t('colSslDays') }}</th>
+            <th class="hide-sm">{{ t('colMessage') }}</th>
+            <th class="col-actions">{{ t('colActions') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="c in checks" :key="c.id">
             <td>{{ c.name }} <small v-if="c.public" class="green">{{ t('publicTag') }}</small></td>
             <td><code>{{ c.kind.toUpperCase() }}</code></td>
-            <td>{{ c.target }}<Locations v-if="c.kind !== 'ssl'" :id="c.id" :request="request" /></td>
+            <td class="hide-sm wrap-cell">{{ c.target }}<Locations v-if="c.kind !== 'ssl'" :id="c.id" :request="request" /></td>
             <td>
               <span class="status" :class="c.last_status === 'up' ? 'is-online' : 'is-offline'">
                 <i></i>{{ translateStatus(lang, c.last_status) }}
               </span>
             </td>
-            <td>{{ c.last_latency_ms != null ? `${c.last_latency_ms} ms` : '—' }}</td>
-            <td>{{ c.last_ssl_days != null ? t('daysUnit', { n: c.last_ssl_days }) : '—' }}</td>
-            <td>{{ c.last_message || '—' }}</td>
-            <td>
-              <button class="mini" @click="runCheck(c)">{{ t('run') }}</button>
-              <button class="mini" @click="loadHistory(c)">{{ t('chart') }}</button>
-              <button class="mini danger" @click="deleteCheck(c.id)">{{ t('delete') }}</button>
+            <td class="hide-sm">{{ c.last_latency_ms != null ? `${c.last_latency_ms} ms` : '—' }}</td>
+            <td class="hide-sm">{{ c.last_ssl_days != null ? t('daysUnit', { n: c.last_ssl_days }) : '—' }}</td>
+            <td class="hide-sm wrap-cell">{{ c.last_message || '—' }}</td>
+            <td class="col-actions">
+              <div class="actions-cell-wrap">
+                <button class="mini" @click="runCheck(c)">{{ t('run') }}</button>
+                <button class="mini" @click="loadHistory(c)">{{ t('chart') }}</button>
+                <button class="mini danger" @click="deleteCheck(c.id)">{{ t('delete') }}</button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -587,7 +650,7 @@ onMounted(() => {
   </section>
 
   <!-- CHECK LATENCY & LOSS CHART -->
-  <section v-if="selectedCheck" class="panel panel-body">
+  <section v-if="showChecks && selectedCheck" class="panel panel-body">
     <div class="panel-head" style="padding: 0 0 8px">
       <div>
         <div class="eyebrow">{{ t('checkHistoryEyebrow') }}</div>
@@ -604,7 +667,7 @@ onMounted(() => {
   </section>
 
   <!-- STATUS INCIDENTS -->
-  <section class="panel panel-body">
+  <section v-if="showStatusPolicy" class="panel panel-body">
     <div class="eyebrow">{{ t('announcementsEyebrow') }}</div>
     <h2>{{ t('announcementsHeading') }}</h2>
     <form class="sec-form" @submit.prevent="createIncident">
