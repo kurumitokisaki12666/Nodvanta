@@ -21,7 +21,8 @@ import {
 } from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
 import { appearanceConfig } from '../appearance'
-import { alignSanwangSeries, buildCarrierSparkPath } from '../chartData'
+import { alignSanwangSeries, buildCarrierSparkAreaPath, buildCarrierSparkPath } from '../chartData'
+import AnimatedNumber from './AnimatedNumber.vue'
 
 type PublicTraffic = {
   rx_bytes: number
@@ -725,11 +726,11 @@ onUnmounted(() => {
         </article>
         <article class="kpi-card">
           <div class="kpi-label"><span>{{ t('avgCpu') }}</span></div>
-          <div class="kpi-val">{{ percent(data.summary.avg_cpu_percent) }}</div>
+          <div class="kpi-val"><AnimatedNumber :value="data.summary.avg_cpu_percent" :decimals="1" suffix="%" /></div>
         </article>
         <article class="kpi-card">
           <div class="kpi-label"><span>{{ t('avgRam') }}</span></div>
-          <div class="kpi-val">{{ percent(data.summary.avg_mem_percent) }}</div>
+          <div class="kpi-val"><AnimatedNumber :value="data.summary.avg_mem_percent" :decimals="1" suffix="%" /></div>
         </article>
         <article class="kpi-card">
           <div class="kpi-label"><span>{{ t('statusMonthly') }}</span></div>
@@ -813,11 +814,12 @@ onUnmounted(() => {
           <!-- GLASS CARD GRID VIEW (default) -->
           <div v-show="statusViewMode === 'card'" class="node-cards-grid">
             <div
-              v-for="n in sortedNodes"
+              v-for="(n, idx) in sortedNodes"
               :id="'node-card-' + n.id"
               :key="'card-' + n.id"
               class="node-card-wrap"
               :class="{ 'is-expanded': expandedIds.has(n.id) }"
+              :style="{ '--stagger': Math.min(idx, 7) }"
             >
               <article
                 class="node-glass-card"
@@ -909,6 +911,12 @@ onUnmounted(() => {
                       </span>
                       <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
                         <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                        <path
+                          v-if="buildCarrierSparkAreaPath(activeCarrier(n, key)?.sparkline, 88, 18)"
+                          :d="buildCarrierSparkAreaPath(activeCarrier(n, key)?.sparkline, 88, 18)"
+                          class="sw-spark-area"
+                          :class="latencyClass(activeCarrier(n, key)?.avg_ms)"
+                        />
                         <path
                           v-if="buildCarrierSparkPath(activeCarrier(n, key)?.sparkline, 88, 18)"
                           :d="buildCarrierSparkPath(activeCarrier(n, key)?.sparkline, 88, 18)"

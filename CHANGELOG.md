@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 - 2026-12-21
+- UI Craft & Micro-Interaction Polish (`仅前端视觉与交互，零后端/API 改动`):
+  - **5-level typographic hierarchy & rhythmic spacing** (inspired by `allo.joshpuckett.me`): `20px` brand, `28–30px` semibold `tabular-nums` KPI big numbers, `15px` node names, `13.5px` metric values, `11.5px` muted captions; `32px` section rhythm vs `12–16px` intra-card spacing.
+  - **Ambient frosted glass depth & refined light mode** (inspired by `komari` & `tz.hfdz.cc.cd`): subtle architectural hairline grid + restrained dark radial depth (no purple-blue AI slop), `18px` blur + `1px` crisp white rim + top inner highlight + hover shadow elevation; airy daylight white frosted light theme (not a simple dark invert).
+  - **Data-driven micro-interactions** (inspired by `uiverse` & `animejs`, zero heavy libraries): `AnimatedNumber.vue` cubic ease-out KPI tweening, `40ms` staggered card entrance (capped at 8 cards), `180ms` hover lift (`translateY(-2px)`), online breathing status dot, offline rose-tinted wash + subtle inner grayscale, `1.5px` carrier sparklines with translucent vertical area fills (`buildCarrierSparkAreaPath`), tactile button press (`scale(0.98)`), hover-expanding range sliders, focus rings, table row hover highlight, mobile `390px` horizontal-scrolling filter pills, and full `prefers-reduced-motion` support.
+  - Document complete 5-site borrowing comparison table in `docs/ui-references-v1.1.1.md`.
+
 ## 1.1.0 - 2026-12-21
 - Three-Carrier Probe Noise Reduction & 5-Minute Rolling Loss (`20 包采样与 5 分钟滚动丢包`):
   - Increase Agent ICMPv4 / ICMPv6 / TCPing probes from **10 to 20 packets per carrier per round** (200ms interval, async without blocking heartbeat).

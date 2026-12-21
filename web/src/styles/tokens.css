@@ -9,22 +9,23 @@
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --bg-base: #0b0f19;
+  --bg-base: #090d14;
   --ambient-bg:
-    radial-gradient(960px 560px at 14% -8%, rgba(56, 108, 214, 0.22), transparent 62%),
-    radial-gradient(840px 520px at 88% 8%, rgba(20, 148, 136, 0.16), transparent 60%),
-    radial-gradient(760px 520px at 52% 108%, rgba(124, 58, 237, 0.14), transparent 62%),
-    linear-gradient(160deg, #0b0f19 0%, #101726 52%, #0c1220 100%);
-  --surface: rgba(16, 22, 34, 0.62);
+    radial-gradient(920px 540px at 14% -8%, rgba(63, 185, 80, 0.11), transparent 60%),
+    radial-gradient(840px 520px at 88% 4%, rgba(56, 139, 253, 0.12), transparent 60%),
+    radial-gradient(740px 460px at 52% 106%, rgba(20, 184, 166, 0.08), transparent 60%),
+    linear-gradient(160deg, #090d14 0%, #0e1420 54%, #0a0f18 100%);
+  --surface: rgba(18, 24, 36, 0.58);
   --surface-solid: #141b2a;
-  --surface-subtle: rgba(12, 17, 28, 0.56);
-  --surface-hover: rgba(24, 33, 50, 0.74);
-  --input-bg: rgba(10, 14, 24, 0.72);
+  --surface-subtle: rgba(13, 18, 29, 0.52);
+  --surface-hover: rgba(26, 35, 52, 0.72);
+  --input-bg: rgba(10, 14, 24, 0.68);
 
-  --border: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.22);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --border: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  --glass-shadow-hover: 0 18px 42px rgba(0, 0, 0, 0.48);
 
   /* Fixed semantic metric colors (CPU blue, Mem teal, Disk orange, Traffic purple) */
   --metric-cpu: #3b82f6;
@@ -32,6 +33,15 @@
   --metric-disk: #f97316;
   --metric-net: #a855f7;
   --glass-blur: 18px;
+
+  /* 5-level typographic hierarchy (allo-inspired) & spacing rhythm */
+  --fs-brand: 20px;
+  --fs-kpi: 30px;
+  --fs-node: 15px;
+  --fs-metric: 13.5px;
+  --fs-caption: 11.5px;
+  --space-section: 32px;
+  --space-card: 15px;
 
   --text-primary: #e6edf3;
   --text-secondary: #b1bac4;
@@ -79,26 +89,27 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-base: #e9eff7;
+  --bg-base: #eaf0f7;
   --ambient-bg:
-    radial-gradient(960px 560px at 12% -10%, rgba(59, 130, 246, 0.16), transparent 62%),
-    radial-gradient(820px 500px at 88% 12%, rgba(20, 184, 166, 0.14), transparent 60%),
-    radial-gradient(760px 520px at 50% 108%, rgba(168, 85, 247, 0.11), transparent 62%),
-    linear-gradient(160deg, #eef3fa 0%, #e4ecf6 54%, #eaf0f8 100%);
-  --surface: rgba(255, 255, 255, 0.68);
+    radial-gradient(960px 540px at 10% -8%, rgba(59, 130, 246, 0.13), transparent 60%),
+    radial-gradient(840px 500px at 90% 10%, rgba(20, 184, 166, 0.12), transparent 60%),
+    radial-gradient(760px 480px at 50% 106%, rgba(16, 185, 129, 0.08), transparent 62%),
+    linear-gradient(160deg, #f5f8fc 0%, #e7eef6 54%, #eef3f9 100%);
+  --surface: rgba(255, 255, 255, 0.78);
   --surface-solid: #ffffff;
-  --surface-subtle: rgba(244, 248, 253, 0.64);
-  --surface-hover: rgba(255, 255, 255, 0.84);
-  --input-bg: rgba(255, 255, 255, 0.86);
+  --surface-subtle: rgba(241, 245, 251, 0.72);
+  --surface-hover: rgba(255, 255, 255, 0.92);
+  --input-bg: rgba(255, 255, 255, 0.92);
 
-  --border: rgba(15, 23, 42, 0.11);
-  --border-strong: rgba(15, 23, 42, 0.22);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  --glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --glass-shadow: 0 10px 28px rgba(15, 23, 42, 0.07);
+  --glass-shadow-hover: 0 16px 38px rgba(15, 23, 42, 0.12);
 
-  --text-primary: #1f2328;
-  --text-secondary: #424a53;
-  --text-muted: #656d76;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
 
   --accent: #1a7f37;
   --accent-muted: rgba(26, 127, 55, 0.10);

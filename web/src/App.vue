@@ -36,7 +36,7 @@ import {
 } from './i18n'
 import { computeValuation, fmtMoney, formatCurrencyMap, normalizeCycle } from './valuation'
 import { getNodeSanwangVer, setAllNodesSanwangVer, setNodeSanwangVer, type SanwangIpVer } from './sanwangPref'
-import { alignSanwangSeries, buildCarrierSparkPath } from './chartData'
+import { alignSanwangSeries, buildCarrierSparkAreaPath, buildCarrierSparkPath } from './chartData'
 
 type Tab =
   | 'nodes'
@@ -1531,11 +1531,12 @@ onMounted(() => {
             <!-- CARD GRID VIEW (default, edit/actions directly visible on every card) -->
             <div v-else-if="adminViewMode === 'card'" class="node-cards-grid" style="padding: 14px">
               <div
-                v-for="node in filteredNodes"
+                v-for="(node, idx) in filteredNodes"
                 :id="'admin-node-card-' + node.id"
                 :key="'acard-' + node.id"
                 class="node-card-wrap"
                 :class="{ 'is-expanded': expandedAdminIds.has(node.id) }"
+                :style="{ '--stagger': Math.min(idx, 7) }"
               >
                 <article
                   class="node-glass-card"
@@ -1645,6 +1646,11 @@ onMounted(() => {
                         </span>
                         <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
                           <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                          <path
+                            v-if="buildCarrierSparkAreaPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"
+                            :d="buildCarrierSparkAreaPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"
+                            class="sw-spark-area"
+                          />
                           <path
                             v-if="buildCarrierSparkPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"
                             :d="buildCarrierSparkPath(node.sanwang_sparklines?.[row.spKey], 88, 18)"

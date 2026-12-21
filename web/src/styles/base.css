@@ -2428,3 +2428,273 @@ body {
   opacity: 0.82;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   v1.1.1 Visual Craft & Micro-Interaction Layer
+   (allo hierarchy, Komari glass/sparkline area, tz light/offline, Uiverse controls, anime.js stagger)
+   ========================================================================== */
+
+/* Subtle architectural grid texture on matte ambient base (no AI purple/blue neon) */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 20%, #000 35%, transparent 100%);
+}
+:root[data-theme="light"] body::after {
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.035) 1px, transparent 1px);
+}
+body.has-custom-bg::after {
+  opacity: 0;
+}
+
+/* Smooth theme transition */
+body,
+.panel,
+.topbar,
+.status-topbar,
+.sidebar-rail,
+.kpi-card,
+.node-glass-card,
+.filter-pill {
+  transition:
+    background-color 220ms var(--ease-out),
+    border-color 200ms var(--ease-out),
+    color 180ms var(--ease-out),
+    box-shadow 200ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+
+/* 5-level typographic hierarchy & rhythmic section pacing */
+.status-topbar h1,
+.topbar .wordmark {
+  font-size: var(--fs-brand, 20px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.kpi-row {
+  gap: 12px;
+  margin-bottom: var(--space-section, 32px);
+}
+.kpi-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md, 14px);
+  min-height: 86px;
+  justify-content: space-between;
+}
+.kpi-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--glass-highlight, none), var(--glass-shadow-hover, none);
+  transform: translateY(-1px);
+}
+.kpi-card .kpi-label {
+  font-size: var(--fs-caption, 11.5px);
+  letter-spacing: 0.01em;
+}
+.kpi-card .kpi-val {
+  font-size: clamp(22px, 2vw, var(--fs-kpi, 30px));
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-card .kpi-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fleet {
+  margin-top: 8px;
+}
+.node-cards-grid {
+  gap: 16px;
+}
+.node-glass-card {
+  padding: var(--space-card, 15px) 16px;
+  border-radius: var(--radius-md, 14px);
+  gap: 12px;
+}
+.node-glass-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow: var(--glass-highlight, none), var(--glass-shadow-hover, none);
+}
+.nc-title strong {
+  font-size: var(--fs-node, 15px);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.nc-title small {
+  font-size: var(--fs-caption, 11.5px);
+}
+.m-tile {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm, 10px);
+}
+.m-tile-head b {
+  font-size: var(--fs-metric, 13.5px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Staggered card entrance (40ms per card, capped at 8 cards) */
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.node-card-wrap {
+  animation: card-enter 320ms var(--ease-out) both;
+  animation-delay: calc(var(--stagger, 0) * 40ms);
+}
+
+/* Breathing halo on online status dot */
+@keyframes dot-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0.45); }
+  50% { box-shadow: 0 0 0 5px rgba(63, 185, 80, 0); }
+}
+.status-dot.is-online {
+  animation: dot-breathe 2.4s ease-in-out infinite;
+}
+
+/* Offline card: translucent rose wash + subtle grayscale on inner metric tiles (tz-inspired) */
+.node-glass-card.is-offline-card {
+  border-color: rgba(248, 81, 73, 0.42);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+}
+:root[data-theme="light"] .node-glass-card.is-offline-card {
+  border-color: rgba(207, 34, 46, 0.28);
+  background: color-mix(in srgb, #f87171 11%, rgba(255, 255, 255, 0.86));
+}
+.node-glass-card.is-offline-card .nc-title strong {
+  color: color-mix(in srgb, var(--danger) 85%, var(--text-primary));
+}
+.node-glass-card.is-offline-card .metric-2x2,
+.node-glass-card.is-offline-card .sw-rows {
+  filter: grayscale(0.45);
+  opacity: 0.86;
+}
+
+/* Sparkline line (1.5px) + soft translucent area fill */
+.sw-spark-line {
+  stroke-width: 1.5;
+}
+.sw-spark-area {
+  fill: var(--accent);
+  fill-opacity: 0.16;
+  stroke: none;
+}
+.sw-spark-area.is-warn,
+.sw-spark-area.warn,
+.sw-spark-area.sw-warn {
+  fill: var(--warn);
+  fill-opacity: 0.18;
+}
+.sw-spark-area.is-danger,
+.sw-spark-area.danger,
+.sw-spark-area.sw-danger {
+  fill: var(--danger);
+  fill-opacity: 0.18;
+}
+
+/* Tactile controls & focus rings (Uiverse-inspired, zero copied code) */
+button:active:not(:disabled),
+.filter-pill:active,
+.nav-pill:active {
+  transform: scale(0.98);
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-muted);
+  border-color: var(--accent-border);
+}
+input[type="range"] {
+  accent-color: var(--accent);
+  height: 6px;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out);
+}
+input[type="range"]:hover {
+  transform: scaleY(1.35);
+}
+
+/* Admin table row hover + crisp danger button hierarchy */
+tbody tr {
+  transition: background-color 140ms var(--ease-out);
+}
+tbody tr:hover {
+  background: var(--surface-hover);
+}
+button.danger,
+.mini.danger {
+  border-color: rgba(248, 81, 73, 0.35);
+  color: var(--danger);
+}
+button.danger:hover:not(:disabled),
+.mini.danger:hover:not(:disabled) {
+  background: var(--danger-muted);
+  border-color: var(--danger);
+}
+
+/* Mobile 390px: 2-col KPI, single-col cards, horizontal-scrolling filter pills */
+@media (max-width: 640px) {
+  .kpi-row {
+    gap: 8px;
+    margin-bottom: 18px;
+  }
+  .kpi-card {
+    min-height: 74px;
+    padding: 10px 12px;
+  }
+  .kpi-card .kpi-val {
+    font-size: 20px;
+  }
+  .filter-bar {
+    gap: 8px;
+  }
+  .filter-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  .filter-pills::-webkit-scrollbar {
+    display: none;
+  }
+  .filter-pill {
+    flex-shrink: 0;
+  }
+}
+
+/* Respect prefers-reduced-motion everywhere */
+@media (prefers-reduced-motion: reduce) {
+  .node-card-wrap,
+  .status-dot.is-online {
+    animation: none !important;
+  }
+  .node-glass-card:hover,
+  .kpi-card:hover,
+  button:active:not(:disabled),
+  .filter-pill:active,
+  .nav-pill:active,
+  input[type="range"]:hover {
+    transform: none !important;
+  }
+}

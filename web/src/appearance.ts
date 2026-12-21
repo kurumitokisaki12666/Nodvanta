@@ -79,7 +79,7 @@ export function defaultAppearance(): AppearanceConfig {
       upload_id: null,
       builtin_id: null,
       blur_px: 4,
-      overlay_opacity: 0.58,
+      overlay_opacity: 0.54,
       position: 'cover',
     },
     colors: {

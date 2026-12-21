@@ -298,3 +298,44 @@ export function buildCarrierSparkPath(
   }
   return cmds.join(' ')
 }
+
+/**
+ * Builds a closed SVG area `<path d="...">` underneath a carrier sparkline
+ * for soft translucent vertical gradient fill. Returns `""` when fewer than
+ * 2 real samples exist (never fabricates area on missing data).
+ */
+export function buildCarrierSparkAreaPath(
+  values: (number | null)[] | undefined | null,
+  w = 88,
+  h = 18,
+): string {
+  if (!values || values.length < 2) return ''
+  const valid = values.filter((v): v is number => v != null && Number.isFinite(v) && v >= 0)
+  if (valid.length < 2) return ''
+  const minV = Math.min(...valid)
+  const maxV = Math.max(...valid)
+  const span = Math.max(4, maxV - minV)
+  const padY = 2.5
+  const innerH = Math.max(4, h - padY * 2)
+  const n = values.length
+  const segments: string[] = []
+  let firstX: number | null = null
+  let lastX = 0
+  for (let i = 0; i < n; i++) {
+    const v = values[i]
+    if (v == null || !Number.isFinite(v) || v < 0) continue
+    const x = (i / (n - 1)) * w
+    const norm = (v - minV) / span
+    const y = h - padY - norm * innerH
+    if (firstX === null) {
+      firstX = x
+      segments.push(`M${x.toFixed(1)},${y.toFixed(1)}`)
+    } else {
+      segments.push(`L${x.toFixed(1)},${y.toFixed(1)}`)
+    }
+    lastX = x
+  }
+  if (firstX === null) return ''
+  segments.push(`L${lastX.toFixed(1)},${h.toFixed(1)}`, `L${firstX.toFixed(1)},${h.toFixed(1)}`, 'Z')
+  return segments.join(' ')
+}
