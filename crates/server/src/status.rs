@@ -6,10 +6,10 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use nodvanta_common::{
-    valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CM_TARGET,
-    DEFAULT_SANWANG_CM_V6_TARGET, DEFAULT_SANWANG_CT_TARGET, DEFAULT_SANWANG_CT_V6_TARGET,
-    DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_CU_V6_TARGET, DEFAULT_SANWANG_INTERVAL_SEC,
-    DEFAULT_SANWANG_MODE,
+    valid_node_id, NodeMetadata, SanwangTargetsConfig, Telemetry, DEFAULT_SANWANG_CITY,
+    DEFAULT_SANWANG_CM_TARGET, DEFAULT_SANWANG_CM_V6_TARGET, DEFAULT_SANWANG_CT_TARGET,
+    DEFAULT_SANWANG_CT_V6_TARGET, DEFAULT_SANWANG_CU_TARGET, DEFAULT_SANWANG_CU_V6_TARGET,
+    DEFAULT_SANWANG_INTERVAL_SEC, DEFAULT_SANWANG_MODE,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -207,11 +207,17 @@ pub struct PublicStatusSummary {
 pub struct PublicStatusResponse {
     pub enabled: bool,
     pub generated_at: DateTime<Utc>,
+    #[serde(default = "default_sanwang_city_string")]
+    pub sanwang_city: String,
     pub thresholds: PublicThresholds,
     pub summary: PublicStatusSummary,
     pub nodes: Vec<PublicNode>,
     pub checks: Vec<PublicCheck>,
     pub incidents: Vec<StatusIncident>,
+}
+
+fn default_sanwang_city_string() -> String {
+    DEFAULT_SANWANG_CITY.to_owned()
 }
 
 pub fn normalize_billing_cycle(billing_cycle: &str) -> &'static str {
@@ -384,13 +390,27 @@ async fn read_f64_setting(db: &SqlitePool, key: &str, default_val: f64, min: f64
         .unwrap_or(default_val)
 }
 
+async fn read_setting_preserve_empty(db: &SqlitePool, key: &str, default_val: &str) -> String {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| default_val.to_owned())
+}
+
 pub async fn load_sanwang_targets_config(db: &SqlitePool) -> SanwangTargetsConfig {
-    let ct = read_string_setting(db, "sanwang_ct_target", DEFAULT_SANWANG_CT_TARGET).await;
-    let cu = read_string_setting(db, "sanwang_cu_target", DEFAULT_SANWANG_CU_TARGET).await;
-    let cm = read_string_setting(db, "sanwang_cm_target", DEFAULT_SANWANG_CM_TARGET).await;
-    let ct_v6 = read_string_setting(db, "sanwang_ct_v6_target", DEFAULT_SANWANG_CT_V6_TARGET).await;
-    let cu_v6 = read_string_setting(db, "sanwang_cu_v6_target", DEFAULT_SANWANG_CU_V6_TARGET).await;
-    let cm_v6 = read_string_setting(db, "sanwang_cm_v6_target", DEFAULT_SANWANG_CM_V6_TARGET).await;
+    let ct = read_setting_preserve_empty(db, "sanwang_ct_target", DEFAULT_SANWANG_CT_TARGET).await;
+    let cu = read_setting_preserve_empty(db, "sanwang_cu_target", DEFAULT_SANWANG_CU_TARGET).await;
+    let cm = read_setting_preserve_empty(db, "sanwang_cm_target", DEFAULT_SANWANG_CM_TARGET).await;
+    let ct_v6 =
+        read_setting_preserve_empty(db, "sanwang_ct_v6_target", DEFAULT_SANWANG_CT_V6_TARGET).await;
+    let cu_v6 =
+        read_setting_preserve_empty(db, "sanwang_cu_v6_target", DEFAULT_SANWANG_CU_V6_TARGET).await;
+    let cm_v6 =
+        read_setting_preserve_empty(db, "sanwang_cm_v6_target", DEFAULT_SANWANG_CM_V6_TARGET).await;
     let raw_mode = read_string_setting(db, "sanwang_mode", DEFAULT_SANWANG_MODE).await;
     let mode = if raw_mode.eq_ignore_ascii_case("tcp") {
         "tcp".to_owned()
@@ -1061,9 +1081,12 @@ pub async fn get_public_status(
         unpriced_nodes,
     };
 
+    let sanwang_city = read_string_setting(&state.db, "sanwang_city", DEFAULT_SANWANG_CITY).await;
+
     Ok(Json(PublicStatusResponse {
         enabled: true,
         generated_at: now,
+        sanwang_city,
         thresholds,
         summary,
         nodes,
@@ -1095,6 +1118,9 @@ pub async fn update_settings(
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let prev_targets = load_sanwang_targets_config(&state.db).await;
+    let prev_city = read_string_setting(&state.db, "sanwang_city", DEFAULT_SANWANG_CITY).await;
+
     let now = Utc::now().to_rfc3339();
     for (k, v) in &input {
         if k.is_empty() || k.len() > 128 || k.chars().any(char::is_control) || v.len() > 4096 {
@@ -1111,6 +1137,37 @@ pub async fn update_settings(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+
+    let next_targets = load_sanwang_targets_config(&state.db).await;
+    let next_city = read_string_setting(&state.db, "sanwang_city", DEFAULT_SANWANG_CITY).await;
+    let targets_changed = prev_city != next_city
+        || prev_targets.ct != next_targets.ct
+        || prev_targets.cu != next_targets.cu
+        || prev_targets.cm != next_targets.cm
+        || prev_targets.ct_v6 != next_targets.ct_v6
+        || prev_targets.cu_v6 != next_targets.cu_v6
+        || prev_targets.cm_v6 != next_targets.cm_v6;
+    if targets_changed {
+        let _ = sqlx::query("DELETE FROM node_sanwang_raw")
+            .execute(&state.db)
+            .await;
+        let _ = sqlx::query("DELETE FROM node_sanwang_hourly")
+            .execute(&state.db)
+            .await;
+        let _ = record_audit(
+            &state.db,
+            "admin",
+            "sanwang.targets_changed",
+            &next_city,
+            &peer.0,
+            &format!(
+                "city={}->{}, cleared stale sanwang history",
+                prev_city, next_city
+            ),
+        )
+        .await;
+    }
+
     let _ = record_audit(
         &state.db,
         "admin",

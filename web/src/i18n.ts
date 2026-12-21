@@ -28,9 +28,9 @@ const zh = {
   copy: '复制',
   copied: '已复制到剪贴板。',
   clipboardUnavailable: '无法访问剪贴板，请手动选中复制。',
-  footerAdmin: '© 2026 Nodvanta v1.0.5',
+  footerAdmin: '© 2026 Nodvanta v1.0.6',
   footerSessionConnected: '安全会话 · 接口已连接',
-  footerStatusVersion: 'Nodvanta v1.0.5',
+  footerStatusVersion: 'Nodvanta v1.0.6',
 
   // Auth / Login
   loginHint: '登录以管理服务器探针、检测任务与告警规则。',
@@ -817,6 +817,20 @@ const zh = {
   auditAppearanceBgUpload: '上传背景图片',
   auditAppearanceBgClear: '清除背景图片',
   auditAppearanceReset: '恢复默认外观',
+  auditSanwangTargetsChanged: '切换三网城市套餐/目标',
+  sanwangCityGuangzhou: '广州',
+  sanwangCityShanghai: '上海',
+  sanwangCityBeijing: '北京',
+  sanwangCityChengdu: '成都',
+  sanwangCityCustom: '自定义',
+  sanwangCityDefaultTag: '默认',
+  sanwangCityBundleTitle: '同城三网城市套餐（推荐）',
+  sanwangCityBundleHint: '选择同一城市/都市圈的三网目标，消除地理距离差，让延迟差真实反映运营商线路质量；切换套餐保存后会自动清空旧目标历史曲线。',
+  sanwangCustomTargetsTitle: '单目标自定义与稳定备选源（高级）',
+  sanwangMissingV6Note: '暂缺（不跨城顶替）',
+  sanwangCitySwitchedSaved: '已保存三网配置（若切换了城市套餐/目标，旧目标历史已自动清空，下一轮探测生效）。',
+  statusLatencyChartCity: '三网延迟 · {city} · {range}',
+  statusLossChartCity: '三网丢包 · {city} · {range}',
 } as const
 
 export type MessageKey = keyof typeof zh
@@ -846,9 +860,9 @@ const en: Record<MessageKey, string> = {
   copy: 'Copy',
   copied: 'Copied to clipboard.',
   clipboardUnavailable: 'Clipboard access is unavailable; select and copy manually.',
-  footerAdmin: '© 2026 Nodvanta v1.0.5',
+  footerAdmin: '© 2026 Nodvanta v1.0.6',
   footerSessionConnected: 'SECURE SESSION · API CONNECTED',
-  footerStatusVersion: 'Nodvanta v1.0.5',
+  footerStatusVersion: 'Nodvanta v1.0.6',
 
   loginHint: 'Sign in to manage registered probes, service checks, and alert rules.',
   username: 'Username',
@@ -1617,6 +1631,20 @@ const en: Record<MessageKey, string> = {
   auditAppearanceBgUpload: 'Background uploaded',
   auditAppearanceBgClear: 'Background cleared',
   auditAppearanceReset: 'Appearance reset',
+  auditSanwangTargetsChanged: 'Carrier targets changed',
+  sanwangCityGuangzhou: 'Guangzhou',
+  sanwangCityShanghai: 'Shanghai',
+  sanwangCityBeijing: 'Beijing',
+  sanwangCityChengdu: 'Chengdu',
+  sanwangCityCustom: 'Custom',
+  sanwangCityDefaultTag: 'Default',
+  sanwangCityBundleTitle: 'Same-city three-carrier bundles (recommended)',
+  sanwangCityBundleHint: 'Pick a single city/metro bundle so latency differences reflect carrier routing rather than geographic distance; switching targets automatically clears stale history.',
+  sanwangCustomTargetsTitle: 'Per-carrier overrides & verified backup targets (advanced)',
+  sanwangMissingV6Note: 'Unavailable (no cross-city substitute)',
+  sanwangCitySwitchedSaved: 'Three-carrier settings saved (if targets changed, stale history was automatically cleared for the next probe round).',
+  statusLatencyChartCity: 'Carriers Latency · {city} · {range}',
+  statusLossChartCity: 'Carriers Loss · {city} · {range}',
 }
 
 export const dict: Record<Lang, Record<MessageKey, string>> = { zh, en }
@@ -1778,6 +1806,7 @@ export function translateAuditAction(lang: Lang, action: string): string {
     'settings.update': 'auditSettingsUpdate',
     'incident.create': 'auditIncidentCreate',
     'sanwang.history_clear': 'auditSanwangClear',
+    'sanwang.targets_changed': 'auditSanwangTargetsChanged',
     'backup.export': 'auditBackupExport',
     'backup.import': 'auditBackupImport',
     'api_token.create': 'auditApiTokenCreate',

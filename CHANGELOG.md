@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 - 2026-12-21
+- Same-City Three-Carrier Target Bundles (`同城三网成套探测目标`):
+  - Replace mixed cross-city defaults (Shanghai/Chongqing/Shanghai v4 & Guangdong/Chongqing/Henan v6) with verified same-city bundles so latency differences reflect carrier routing instead of geographic distance.
+  - Provide 4 RIPEstat-ASN + live overseas ICMP/ICMPv6 verified city bundles (`广州` default, `上海`, `北京`, `成都`) with multiple verified backup targets per carrier; honestly leave unavailable IPv6 carrier slots empty (`""`, rendered as `—`) instead of substituting another city.
+  - Add migration `0014_sanwang_same_city_defaults.sql` to automatically migrate legacy cross-city defaults to the Guangzhou bundle (and clear stale mixed-city samples) while preserving user-customized targets untouched.
+  - Redesign Admin three-carrier settings in `ChecksPanel.vue` around primary city-bundle cards + secondary per-carrier overrides/backups; automatically clear stale `sanwang_samples`/`sanwang_rollups` whenever targets or city bundle change so old/new city data never mix on one curve.
+  - Display the active target city (`广州`/`上海`/`北京`/`成都`) in `/status` header, inline carrier toggle bar, and chart titles (`三网延迟 · 广州 · 24h`).
+- Version Unification: Align version to `1.0.6` across `Cargo.toml`, `web/package.json`, `CHANGELOG.md`, `README.md`, `docs/deployment-zh.md`, `web/src/themes.ts`, and frontend UI.
+
 ## 1.0.5 - 2026-12-21
 - Multi-Series Chart Alignment & Null-Gap Fix (`修复三网曲线锯齿与图例假 0ms`):
   - Extract shared chart data pipeline (`web/src/chartData.ts`) used by both `/status` and Admin fleet detail charts: cluster staggered carrier probe timestamps (CT/CU/CM offset by several seconds, even across minute boundaries) into unified probe rounds instead of taking a raw timestamp union with missing values coerced to `0`.

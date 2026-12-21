@@ -149,6 +149,7 @@ type PublicCheck = {
 type PublicStatus = {
   enabled: boolean
   generated_at: string
+  sanwang_city?: string
   thresholds?: PublicThresholds
   summary: {
     total_nodes: number
@@ -487,6 +488,15 @@ const activeSanwangMode = computed(() => {
   return (first || 'icmp').toUpperCase()
 })
 
+const activeSanwangCityLabel = computed(() => {
+  const c = data.value?.sanwang_city || 'guangzhou'
+  if (c === 'guangzhou') return t('sanwangCityGuangzhou')
+  if (c === 'shanghai') return t('sanwangCityShanghai')
+  if (c === 'beijing') return t('sanwangCityBeijing')
+  if (c === 'chengdu') return t('sanwangCityChengdu')
+  return t('sanwangCityCustom')
+})
+
 function buildSanwangChart(series: SanwangSeries | undefined, ver: SanwangIpVer = 'v4') {
   if (!series) return { timestamps: [] as number[], latencySeries: [], lossSeries: [] }
   const useV6 = ver === 'v6'
@@ -697,7 +707,7 @@ onUnmounted(() => {
         <section class="fleet" :class="{ 'hide-sanwang': !vis.show_sanwang, 'hide-expiry': !vis.show_expiry && !vis.show_remaining_value }">
           <div class="fleet-head">
             <h2>{{ t('statusNodesHeading') }}</h2>
-            <span>{{ t('statusDirection') }} · {{ activeSanwangMode }}</span>
+            <span>{{ `${t('statusDirection')} · ${activeSanwangCityLabel} · ${activeSanwangMode}` }}</span>
             <input
               ref="searchInputRef"
               v-model="statusQuery"
@@ -785,7 +795,7 @@ onUnmounted(() => {
                   {{ percent(trafficPct(n.monthly_traffic)) }}</small
                 >
               </span>
-              <span class="carriers">
+              <span class="carriers" :title="`${t('statusDirection')} · ${activeSanwangCityLabel}`">
                 <span class="sw-seg" role="group" :aria-label="t('swSwitchAria', { name: n.name })" @click.stop>
                   <button
                     type="button"
@@ -803,6 +813,7 @@ onUnmounted(() => {
                   >
                     {{ t('swShortV6') }}
                   </button>
+                  <small class="sw-city-tag">{{ activeSanwangCityLabel }}</small>
                 </span>
                 <span v-for="key in carriers" :key="key + '-' + nodeVer(n)">
                   <small>{{ carrierName(key) }}</small>
@@ -996,13 +1007,13 @@ onUnmounted(() => {
                   />
                   <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
                     <MetricChart
-                      :title="t('statusLatencyChart', { range: ranges[n.id] || '24h' })"
+                      :title="t('statusLatencyChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.latencySeries"
                       :format-value="fmtMsVal"
                     />
                     <MetricChart
-                      :title="t('statusLossChart', { range: ranges[n.id] || '24h' })"
+                      :title="t('statusLossChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })"
                       :timestamps="charts[n.id].carriers.timestamps"
                       :series="charts[n.id].carriers.lossSeries"
                       :fixed-max="100"

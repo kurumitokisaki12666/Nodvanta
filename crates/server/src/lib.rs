@@ -3897,4 +3897,96 @@ alert_rules: []
             .unwrap();
         assert_eq!(bg_gone.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn sanwang_city_bundle_switch_clears_history_and_preserves_empty_v6() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        bootstrap_admin(&db, "correct-horse-battery-staple")
+            .await
+            .unwrap();
+        let state = AppState {
+            db: db.clone(),
+            secure_cookie: true,
+            limiter: Arc::default(),
+        };
+        let app = router(state.clone()).layer(Extension(PeerIp("127.0.0.1".into())));
+
+        // Default bundle is Guangzhou with empty CU v6 (not cross-city substituted)
+        let def_cfg = status::load_sanwang_targets_config(&db).await;
+        assert_eq!(def_cfg.ct, "202.96.128.86");
+        assert_eq!(def_cfg.cu, "210.21.4.130");
+        assert_eq!(def_cfg.cm, "211.136.192.6");
+        assert_eq!(def_cfg.ct_v6, "240e:1f:1::1");
+        assert_eq!(def_cfg.cu_v6, "");
+        assert_eq!(def_cfg.cm_v6, "2409:8057:5c00:30::6");
+
+        // Seed a stale sample in node_sanwang_raw
+        sqlx::query(
+            "INSERT INTO node_sanwang_raw(node_id, carrier, ts, avg_ms, min_ms, max_ms, loss_percent)
+             VALUES('n1', 'ct', 1700000000, 11.0, 10.0, 12.0, 0.0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (app, cookie, csrf) = login(app).await;
+        // Switch to Shanghai bundle (where ct_v6 is intentionally "")
+        let put_sh = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/settings")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "sanwang_city": "shanghai",
+                            "sanwang_ct_target": "202.96.209.5",
+                            "sanwang_cu_target": "112.65.63.1",
+                            "sanwang_cm_target": "211.136.112.50",
+                            "sanwang_ct_v6_target": "",
+                            "sanwang_cu_v6_target": "2408:8000:9000:20e6::b7",
+                            "sanwang_cm_v6_target": "2409:801e:5c03:2000::207"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_sh.status(), StatusCode::NO_CONTENT);
+
+        // Verify stale samples were cleared and empty ct_v6 is preserved
+        let cnt: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM node_sanwang_raw")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(cnt.0, 0);
+        let sh_cfg = status::load_sanwang_targets_config(&db).await;
+        assert_eq!(sh_cfg.ct_v6, "");
+        assert_eq!(sh_cfg.cu, "112.65.63.1");
+
+        // Public status reports sanwang_city == "shanghai"
+        let pub_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pub_data: status::PublicStatusResponse =
+            serde_json::from_slice(&to_bytes(pub_resp.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(pub_data.sanwang_city, "shanghai");
+    }
 }

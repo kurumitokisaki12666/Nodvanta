@@ -3,6 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import Locations from './Locations.vue'
 import MetricChart from './MetricChart.vue'
 import { formatError, translateSeverity, translateStatus, useI18n } from '../i18n'
+import {
+  ALL_VERIFIED_V4_PRESETS,
+  ALL_VERIFIED_V6_PRESETS,
+  SANWANG_CITY_BUNDLES,
+  findCityBundle,
+  type SanwangCityBundle,
+} from '../sanwangPresets'
 
 type ServiceCheck = {
   id: number
@@ -78,13 +85,14 @@ const incForm = ref({
 })
 
 const probeSettings = ref({
+  sanwang_city: 'guangzhou',
   sanwang_mode: 'icmp',
-  sanwang_ct_target: '202.96.209.5',
-  sanwang_cu_target: '221.5.203.98',
-  sanwang_cm_target: '211.136.112.50',
+  sanwang_ct_target: '202.96.128.86',
+  sanwang_cu_target: '210.21.4.130',
+  sanwang_cm_target: '211.136.192.6',
   sanwang_ct_v6_target: '240e:1f:1::1',
-  sanwang_cu_v6_target: '2408:8663::2',
-  sanwang_cm_v6_target: '2409:8088::a',
+  sanwang_cu_v6_target: '',
+  sanwang_cm_v6_target: '2409:8057:5c00:30::6',
   sanwang_interval_sec: '60',
   disk_warn_percent: '80',
   disk_danger_percent: '90',
@@ -94,24 +102,40 @@ const probeSettings = ref({
   loss_danger_percent: '10',
 })
 
-function applyCarrierBundle(e: Event) {
-  const val = (e.target as HTMLSelectElement).value
-  if (val === 'default') {
-    probeSettings.value.sanwang_ct_target = '202.96.209.5'
-    probeSettings.value.sanwang_cu_target = '221.5.203.98'
-    probeSettings.value.sanwang_cm_target = '211.136.112.50'
-  } else if (val === 'south') {
-    probeSettings.value.sanwang_ct_target = '202.96.128.86'
-    probeSettings.value.sanwang_cu_target = '210.21.196.6'
-    probeSettings.value.sanwang_cm_target = '211.136.192.6'
-  } else if (val === 'v6_default') {
-    probeSettings.value.sanwang_ct_v6_target = '240e:1f:1::1'
-    probeSettings.value.sanwang_cu_v6_target = '2408:8663::2'
-    probeSettings.value.sanwang_cm_v6_target = '2409:8088::a'
-  } else if (val === 'v6_east') {
-    probeSettings.value.sanwang_ct_v6_target = '240e:5a::6666'
-    probeSettings.value.sanwang_cu_v6_target = '2408:8663::2'
-    probeSettings.value.sanwang_cm_v6_target = '2409:8088::b'
+function cityLabel(id: string): string {
+  if (id === 'guangzhou') return t('sanwangCityGuangzhou')
+  if (id === 'shanghai') return t('sanwangCityShanghai')
+  if (id === 'beijing') return t('sanwangCityBeijing')
+  if (id === 'chengdu') return t('sanwangCityChengdu')
+  return t('sanwangCityCustom')
+}
+
+function selectCityBundle(bundle: SanwangCityBundle) {
+  probeSettings.value.sanwang_city = bundle.id
+  probeSettings.value.sanwang_ct_target = bundle.v4.ct
+  probeSettings.value.sanwang_cu_target = bundle.v4.cu
+  probeSettings.value.sanwang_cm_target = bundle.v4.cm
+  probeSettings.value.sanwang_ct_v6_target = bundle.v6.ct
+  probeSettings.value.sanwang_cu_v6_target = bundle.v6.cu
+  probeSettings.value.sanwang_cm_v6_target = bundle.v6.cm
+}
+
+function markCustomIfDiverged() {
+  const b = findCityBundle(probeSettings.value.sanwang_city)
+  if (!b) {
+    probeSettings.value.sanwang_city = 'custom'
+    return
+  }
+  const sameV4 =
+    probeSettings.value.sanwang_ct_target === b.v4.ct &&
+    probeSettings.value.sanwang_cu_target === b.v4.cu &&
+    probeSettings.value.sanwang_cm_target === b.v4.cm
+  const sameV6 =
+    probeSettings.value.sanwang_ct_v6_target === b.v6.ct &&
+    probeSettings.value.sanwang_cu_v6_target === b.v6.cu &&
+    probeSettings.value.sanwang_cm_v6_target === b.v6.cm
+  if (!sameV4 || !sameV6) {
+    probeSettings.value.sanwang_city = 'custom'
   }
 }
 
@@ -126,7 +150,10 @@ function pickCarrierPreset(
   e: Event,
 ) {
   const val = (e.target as HTMLSelectElement).value
-  if (val) probeSettings.value[field] = val
+  if (val) {
+    probeSettings.value[field] = val
+    markCustomIfDiverged()
+  }
 }
 
 const historyTimestamps = computed(() => history.value.map((p) => p.ts))
@@ -153,13 +180,14 @@ async function loadAll() {
     incidents.value = (await ir.json()) as Incident[]
     settings.value = (await sr.json()) as Record<string, string>
     probeSettings.value = {
+      sanwang_city: settings.value.sanwang_city || 'guangzhou',
       sanwang_mode: settings.value.sanwang_mode || 'icmp',
-      sanwang_ct_target: settings.value.sanwang_ct_target || '202.96.209.5',
-      sanwang_cu_target: settings.value.sanwang_cu_target || '221.5.203.98',
-      sanwang_cm_target: settings.value.sanwang_cm_target || '211.136.112.50',
-      sanwang_ct_v6_target: settings.value.sanwang_ct_v6_target || '240e:1f:1::1',
-      sanwang_cu_v6_target: settings.value.sanwang_cu_v6_target || '2408:8663::2',
-      sanwang_cm_v6_target: settings.value.sanwang_cm_v6_target || '2409:8088::a',
+      sanwang_ct_target: settings.value.sanwang_ct_target ?? '202.96.128.86',
+      sanwang_cu_target: settings.value.sanwang_cu_target ?? '210.21.4.130',
+      sanwang_cm_target: settings.value.sanwang_cm_target ?? '211.136.192.6',
+      sanwang_ct_v6_target: settings.value.sanwang_ct_v6_target ?? '240e:1f:1::1',
+      sanwang_cu_v6_target: settings.value.sanwang_cu_v6_target ?? '',
+      sanwang_cm_v6_target: settings.value.sanwang_cm_v6_target ?? '2409:8057:5c00:30::6',
       sanwang_interval_sec: settings.value.sanwang_interval_sec || '60',
       disk_warn_percent: settings.value.disk_warn_percent || '80',
       disk_danger_percent: settings.value.disk_danger_percent || '90',
@@ -282,7 +310,7 @@ async function saveProbeSettings() {
       body: JSON.stringify(probeSettings.value),
     })
     Object.assign(settings.value, probeSettings.value)
-    msg.value = t('sanwangSavedMsg')
+    msg.value = t('sanwangCitySwitchedSaved')
   } catch (e) {
     err.value = formatError(lang.value, e)
   }
@@ -398,8 +426,32 @@ onMounted(() => {
   <section class="panel panel-body">
     <div class="eyebrow">{{ t('sanwangConfigEyebrow') }}</div>
     <h2>{{ t('sanwangConfigHeading') }}</h2>
-    <p class="hint">{{ t('sanwangConfigHint') }}</p>
+    <p class="hint">{{ t('sanwangCityBundleHint') }}</p>
     <form class="sec-form" @submit.prevent="saveProbeSettings">
+      <div class="city-bundle-section">
+        <div class="eyebrow" style="margin-bottom: 8px">{{ t('sanwangCityBundleTitle') }}</div>
+        <div class="city-bundle-grid">
+          <button
+            v-for="b in SANWANG_CITY_BUNDLES"
+            :key="b.id"
+            type="button"
+            class="city-bundle-card"
+            :class="{ active: probeSettings.sanwang_city === b.id }"
+            @click="selectCityBundle(b)"
+          >
+            <div class="city-bundle-head">
+              <strong>{{ cityLabel(b.id) }}</strong>
+              <span v-if="b.id === 'guangzhou'" class="city-default-badge">{{ t('sanwangCityDefaultTag') }}</span>
+            </div>
+            <div class="city-bundle-meta">
+              <span>{{ `${t('swShortV4')}: ${b.v4.ct} · ${b.v4.cu} · ${b.v4.cm}` }}</span>
+              <span>{{ `${t('swShortV6')}: ${b.v6.ct || t('sanwangMissingV6Note')} · ${b.v6.cu || t('sanwangMissingV6Note')} · ${b.v6.cm || t('sanwangMissingV6Note')}` }}</span>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <div class="eyebrow" style="margin: 14px 0 8px">{{ t('sanwangCustomTargetsTitle') }}</div>
       <div class="form-grid">
         <label>
           {{ t('probeModeLabel') }}
@@ -408,68 +460,52 @@ onMounted(() => {
             <option value="tcp">{{ t('probeModeTcp') }}</option>
           </select>
         </label>
-        <label>
-          {{ t('sanwangPresetBundle') }}
-          <select value="" @change="applyCarrierBundle">
-            <option value="">{{ t('sanwangPresetSelect') }}</option>
-            <option value="default">{{ t('sanwangBundleDefault') }}</option>
-            <option value="south">{{ t('sanwangBundleSouth') }}</option>
-            <option value="v6_default">{{ t('sanwangBundleV6South') }}</option>
-            <option value="v6_east">{{ t('sanwangBundleV6East') }}</option>
-          </select>
-        </label>
         <label class="preset-stack">
           {{ t('targetCtLabel') }}
-          <input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.209.5" />
-          <select :value="['202.96.209.5', '202.96.128.86'].includes(probeSettings.sanwang_ct_target) ? probeSettings.sanwang_ct_target : ''" @change="pickCarrierPreset('sanwang_ct_target', $event)">
+          <input v-model="probeSettings.sanwang_ct_target" required placeholder="202.96.128.86" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V4_PRESETS.ct.some(p => p.ip === probeSettings.sanwang_ct_target) ? probeSettings.sanwang_ct_target : ''" @change="pickCarrierPreset('sanwang_ct_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="202.96.209.5">{{ t('presetCtSh') }}</option>
-            <option value="202.96.128.86">{{ t('presetCtGd') }}</option>
+            <option v-for="p in ALL_VERIFIED_V4_PRESETS.ct" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label class="preset-stack">
           {{ t('targetCuLabel') }}
-          <input v-model="probeSettings.sanwang_cu_target" required placeholder="221.5.203.98" />
-          <select :value="['221.5.203.98', '210.21.196.6'].includes(probeSettings.sanwang_cu_target) ? probeSettings.sanwang_cu_target : ''" @change="pickCarrierPreset('sanwang_cu_target', $event)">
+          <input v-model="probeSettings.sanwang_cu_target" required placeholder="210.21.4.130" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V4_PRESETS.cu.some(p => p.ip === probeSettings.sanwang_cu_target) ? probeSettings.sanwang_cu_target : ''" @change="pickCarrierPreset('sanwang_cu_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="221.5.203.98">{{ t('presetCuCq') }}</option>
-            <option value="210.21.196.6">{{ t('presetCuGd') }}</option>
+            <option v-for="p in ALL_VERIFIED_V4_PRESETS.cu" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label class="preset-stack">
           {{ t('targetCmLabel') }}
-          <input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.112.50" />
-          <select :value="['211.136.112.50', '211.136.192.6', '221.130.33.52'].includes(probeSettings.sanwang_cm_target) ? probeSettings.sanwang_cm_target : ''" @change="pickCarrierPreset('sanwang_cm_target', $event)">
+          <input v-model="probeSettings.sanwang_cm_target" required placeholder="211.136.192.6" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V4_PRESETS.cm.some(p => p.ip === probeSettings.sanwang_cm_target) ? probeSettings.sanwang_cm_target : ''" @change="pickCarrierPreset('sanwang_cm_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="211.136.112.50">{{ t('presetCmSh') }}</option>
-            <option value="211.136.192.6">{{ t('presetCmGd') }}</option>
-            <option value="221.130.33.52">{{ t('presetCmBj') }}</option>
+            <option v-for="p in ALL_VERIFIED_V4_PRESETS.cm" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label class="preset-stack">
           {{ t('targetCtV6Label') }}
-          <input v-model="probeSettings.sanwang_ct_v6_target" placeholder="240e:1f:1::1" />
-          <select :value="['240e:1f:1::1', '240e:5a::6666'].includes(probeSettings.sanwang_ct_v6_target) ? probeSettings.sanwang_ct_v6_target : ''" @change="pickCarrierPreset('sanwang_ct_v6_target', $event)">
+          <input v-model="probeSettings.sanwang_ct_v6_target" :placeholder="t('sanwangMissingV6Note')" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V6_PRESETS.ct.some(p => p.ip === probeSettings.sanwang_ct_v6_target) ? probeSettings.sanwang_ct_v6_target : ''" @change="pickCarrierPreset('sanwang_ct_v6_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="240e:1f:1::1">{{ t('presetCt6Gd') }}</option>
-            <option value="240e:5a::6666">{{ t('presetCt6Js') }}</option>
+            <option v-for="p in ALL_VERIFIED_V6_PRESETS.ct" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label class="preset-stack">
           {{ t('targetCuV6Label') }}
-          <input v-model="probeSettings.sanwang_cu_v6_target" placeholder="2408:8663::2" />
-          <select :value="['2408:8663::2'].includes(probeSettings.sanwang_cu_v6_target) ? probeSettings.sanwang_cu_v6_target : ''" @change="pickCarrierPreset('sanwang_cu_v6_target', $event)">
+          <input v-model="probeSettings.sanwang_cu_v6_target" :placeholder="t('sanwangMissingV6Note')" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V6_PRESETS.cu.some(p => p.ip === probeSettings.sanwang_cu_v6_target) ? probeSettings.sanwang_cu_v6_target : ''" @change="pickCarrierPreset('sanwang_cu_v6_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="2408:8663::2">{{ t('presetCu6Cq') }}</option>
+            <option v-for="p in ALL_VERIFIED_V6_PRESETS.cu" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label class="preset-stack">
           {{ t('targetCmV6Label') }}
-          <input v-model="probeSettings.sanwang_cm_v6_target" placeholder="2409:8088::a" />
-          <select :value="['2409:8088::a', '2409:8088::b'].includes(probeSettings.sanwang_cm_v6_target) ? probeSettings.sanwang_cm_v6_target : ''" @change="pickCarrierPreset('sanwang_cm_v6_target', $event)">
+          <input v-model="probeSettings.sanwang_cm_v6_target" :placeholder="t('sanwangMissingV6Note')" @input="markCustomIfDiverged" />
+          <select :value="ALL_VERIFIED_V6_PRESETS.cm.some(p => p.ip === probeSettings.sanwang_cm_v6_target) ? probeSettings.sanwang_cm_v6_target : ''" @change="pickCarrierPreset('sanwang_cm_v6_target', $event)">
             <option value="">{{ t('sanwangPresetCustom') }}</option>
-            <option value="2409:8088::a">{{ t('presetCm6Ha') }}</option>
-            <option value="2409:8088::b">{{ t('presetCm6Ha2') }}</option>
+            <option v-for="p in ALL_VERIFIED_V6_PRESETS.cm" :key="p.ip" :value="p.ip">{{ lang === 'zh' ? p.labelZh : p.labelEn }}</option>
           </select>
         </label>
         <label>{{ t('probeIntervalLabel') }}<input v-model="probeSettings.sanwang_interval_sec" type="number" min="10" max="3600" /></label>

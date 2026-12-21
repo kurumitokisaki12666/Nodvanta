@@ -36,26 +36,30 @@ pub struct MonthlyTrafficSummary {
     pub projected_exhaust_date: Option<String>,
 }
 
-/// Default three-carrier targets (Node -> Mainland China).
+/// Default three-carrier targets (Node -> Mainland China), grouped by same-city bundle.
 /// Policy: Every default target MUST be double-verified before changing:
-///   1) Authoritative single-carrier ASN / APNIC RDAP / RIPEstat ownership (never Anycast DNS)
+///   1) Authoritative single-carrier ASN / RIPEstat ownership in the SAME city/metro (never Anycast DNS)
 ///   2) Verified ICMP / ICMPv6 reachability from overseas (non-Mainland China) nodes.
+///   3) If a carrier has no verified overseas-reachable IPv6 target in that city, leave it empty ("")
+///      so the agent skips it and the UI shows "—" instead of substituting another city or faking 100% loss.
 ///
-/// IPv4:
-/// - CT: 202.96.209.5   (AS4812 CHINANET-SH, Shanghai, ~31ms 0% loss from HK)
-/// - CU: 221.5.203.98   (AS4837 UNICOM-CQ, Chongqing, ~31ms 0% loss from HK)
-/// - CM: 211.136.112.50 (AS24400 CMNET-shanghai, Shanghai, ~60ms 0% loss from HK)
+/// Default city bundle: Guangzhou / Greater Bay Area (`guangzhou`)
+/// IPv4 (all verified 0% loss from overseas + HK):
+/// - CT: 202.96.128.86  (AS4134 CHINANET-Guangzhou, Guangzhou)
+/// - CU: 210.21.4.130   (AS17622 CNCGROUP-GZ, Guangzhou)
+/// - CM: 211.136.192.6  (AS56040 CMNET-GuangDong, Guangzhou)
 ///
-/// IPv6 (verified via RIPEstat BGP prefix-overview + live ICMPv6):
-/// - CT v6: 240e:1f:1::1   (AS58543 CHINATELECOM-Guangdong-IDC, Guangdong, ~27ms 0% loss)
-/// - CU v6: 2408:8663::2   (AS4837 CHINA169-Backbone, Chongqing, ~31ms 0% loss)
-/// - CM v6: 2409:8088::a   (AS24445 CMNET-V4henan-AS-AP, Henan, ~37ms 0% loss)
-pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.209.5";
-pub const DEFAULT_SANWANG_CU_TARGET: &str = "221.5.203.98";
-pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.112.50";
+/// IPv6 (verified via RIPEstat BGP prefix-overview + live overseas ICMPv6):
+/// - CT v6: 240e:1f:1::1           (AS58543 CHINATELECOM-Guangdong-IDC, Guangdong)
+/// - CU v6: ""                     (AS17622/17623/17816 public IPv6 timed out overseas; intentionally omitted)
+/// - CM v6: 2409:8057:5c00:30::6   (AS56040 CMNET-GuangDong, Guangdong)
+pub const DEFAULT_SANWANG_CITY: &str = "guangzhou";
+pub const DEFAULT_SANWANG_CT_TARGET: &str = "202.96.128.86";
+pub const DEFAULT_SANWANG_CU_TARGET: &str = "210.21.4.130";
+pub const DEFAULT_SANWANG_CM_TARGET: &str = "211.136.192.6";
 pub const DEFAULT_SANWANG_CT_V6_TARGET: &str = "240e:1f:1::1";
-pub const DEFAULT_SANWANG_CU_V6_TARGET: &str = "2408:8663::2";
-pub const DEFAULT_SANWANG_CM_V6_TARGET: &str = "2409:8088::a";
+pub const DEFAULT_SANWANG_CU_V6_TARGET: &str = "";
+pub const DEFAULT_SANWANG_CM_V6_TARGET: &str = "2409:8057:5c00:30::6";
 pub const DEFAULT_SANWANG_MODE: &str = "icmp";
 pub const DEFAULT_SANWANG_INTERVAL_SEC: u64 = 60;
 
