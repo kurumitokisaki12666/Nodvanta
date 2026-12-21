@@ -18,6 +18,7 @@ const props = defineProps<{
   timestamps: number[]
   series: ChartSeries[]
   fixedMax?: number
+  maxCap?: number
   formatValue: (v: number) => string
 }>()
 
@@ -25,7 +26,7 @@ const wrapRef = ref<HTMLElement | null>(null)
 const containerW = ref(480)
 const hoverIndex = ref<number | null>(null)
 
-const H = 150
+const H = 140
 const PAD_L = 46
 const PAD_R = 12
 const PAD_T = 12
@@ -88,7 +89,12 @@ const maxVal = computed(() => {
       if (v != null && Number.isFinite(v) && v > max) max = v
     }
   }
-  return max > 0 ? max * 1.15 : 100
+  if (max <= 0) return props.maxCap != null ? 10 : 100
+  const scaled = max * 1.2
+  if (props.maxCap !== undefined) {
+    return Math.min(props.maxCap, Math.max(1, scaled))
+  }
+  return scaled
 })
 
 function xAt(i: number): number {

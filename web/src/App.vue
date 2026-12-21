@@ -2,6 +2,7 @@
 import {applyTheme,builtins,packs,loadThemes} from "./themes"
 import { computed, nextTick, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
+import NodeDrawer from './components/NodeDrawer.vue'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
@@ -478,35 +479,43 @@ async function loadAdminNodeMetrics(id: string, range?: TimeRange) {
   }
 }
 
+const adminDrawerNodeId = ref<string | null>(null)
+const adminDrawerNode = computed(() =>
+  adminDrawerNodeId.value ? filteredNodes.value.find(n => n.id === adminDrawerNodeId.value) ?? null : null,
+)
+const adminDrawerIndex = computed(() =>
+  adminDrawerNodeId.value ? filteredNodes.value.findIndex(n => n.id === adminDrawerNodeId.value) : -1,
+)
+const adminDrawerHasPrev = computed(() => adminDrawerIndex.value > 0)
+const adminDrawerHasNext = computed(() =>
+  adminDrawerIndex.value >= 0 && adminDrawerIndex.value < filteredNodes.value.length - 1,
+)
+
+function openAdminDrawer(node: Node) {
+  adminDrawerNodeId.value = node.id
+  const url = new URL(window.location.href)
+  url.searchParams.set('node', node.id)
+  window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+  void loadAdminNodeMetrics(node.id)
+}
+
+function closeAdminDrawer() {
+  adminDrawerNodeId.value = null
+  const url = new URL(window.location.href)
+  url.searchParams.delete('node')
+  window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+}
+
+function prevAdminDrawerNode() {
+  if (adminDrawerHasPrev.value) openAdminDrawer(filteredNodes.value[adminDrawerIndex.value - 1])
+}
+
+function nextAdminDrawerNode() {
+  if (adminDrawerHasNext.value) openAdminDrawer(filteredNodes.value[adminDrawerIndex.value + 1])
+}
+
 function toggleNodeDetail(node: Node) {
-  const next = new Set(expandedAdminIds.value)
-  if (next.has(node.id)) {
-    next.delete(node.id)
-    expandedAdminIds.value = next
-    persistAdminExpanded()
-  } else {
-    next.add(node.id)
-    expandedAdminIds.value = next
-    persistAdminExpanded()
-    void loadAdminNodeMetrics(node.id)
-  }
-}
-
-function expandAllAdminNodes() {
-  const next = new Set(expandedAdminIds.value)
-  for (const n of filteredNodes.value) {
-    if (!next.has(n.id)) {
-      next.add(n.id)
-      void loadAdminNodeMetrics(n.id)
-    }
-  }
-  expandedAdminIds.value = next
-  persistAdminExpanded()
-}
-
-function collapseAllAdminNodes() {
-  expandedAdminIds.value = new Set()
-  persistAdminExpanded()
+  openAdminDrawer(node)
 }
 
 const nodeHasSanwangV6 = (node: Node) => {
@@ -843,22 +852,11 @@ async function refresh() {
     } else if (tab.value === 'nodes') {
       const deepId = new URLSearchParams(window.location.search).get('node')
       let deepScroll: string | null = null
-      if (deepId && nodes.value.some(n => n.id === deepId) && !expandedAdminIds.value.has(deepId)) {
-        const s = new Set(expandedAdminIds.value)
-        s.add(deepId)
-        expandedAdminIds.value = s
-        persistAdminExpanded()
-        deepScroll = deepId
-      }
-      await Promise.all(
-        Array.from(expandedAdminIds.value)
-          .filter(id => nodes.value.some(n => n.id === id))
-          .map(id => loadAdminNodeMetrics(id)),
-      )
-      if (deepScroll) {
-        void nextTick(() => {
-          document.getElementById('admin-node-row-' + deepScroll)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        })
+      if (deepId && nodes.value.some(n => n.id === deepId) && adminDrawerNodeId.value !== deepId) {
+        adminDrawerNodeId.value = deepId
+        void loadAdminNodeMetrics(deepId)
+      } else if (adminDrawerNodeId.value && nodes.value.some(n => n.id === adminDrawerNodeId.value)) {
+        void loadAdminNodeMetrics(adminDrawerNodeId.value)
       }
     }
     error.value = ''
@@ -1474,8 +1472,6 @@ onMounted(() => {
                 >
                   {{ t('batchDeleteBtn', { n: selectedBatchIds.length }) }}
                 </button>
-                <button type="button" class="nav-pill" @click="expandAllAdminNodes">{{ t('expandAllBtn') }}</button>
-                <button type="button" class="nav-pill" @click="collapseAllAdminNodes">{{ t('collapseAllBtn') }}</button>
                 <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v4')">{{ t('swAllV4Btn') }}</button>
                 <button type="button" class="nav-pill" @click="switchAllAdminSwVer('v6')">{{ t('swAllV6Btn') }}</button>
                 <button type="button" class="nav-pill" @click="regionView = !regionView">
@@ -1535,13 +1531,16 @@ onMounted(() => {
                 :id="'admin-node-card-' + node.id"
                 :key="'acard-' + node.id"
                 class="node-card-wrap"
-                :class="{ 'is-expanded': expandedAdminIds.has(node.id) }"
                 :style="{ '--stagger': Math.min(idx, 7) }"
               >
                 <article
                   class="node-glass-card"
                   :class="{ 'is-offline-card': !online(node) }"
-                  @click="toggleNodeDetail(node)"
+                  role="button"
+                  tabindex="0"
+                  @click="openAdminDrawer(node)"
+                  @keydown.enter.self="openAdminDrawer(node)"
+                  @keydown.space.self.prevent="openAdminDrawer(node)"
                 >
                   <div class="nc-head">
                     <div class="nc-title">
@@ -1670,25 +1669,6 @@ onMounted(() => {
                     </div>
                   </div>
                 </article>
-
-                <div v-if="expandedAdminIds.has(node.id)" class="panel panel-body" style="margin-top: 8px">
-                  <div class="admin-expand-bar" style="margin-bottom: 10px">
-                    <div class="range-bar">
-                      <button v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)" :key="r" type="button" class="nav-pill" :class="{ active: nodeRange(node.id) === r }" @click="loadAdminNodeMetrics(node.id, r)">{{ r }}</button>
-                    </div>
-                    <button type="button" class="mini" @click="toggleNodeDetail(node)">{{ t('close') }}</button>
-                  </div>
-                  <div v-if="adminChartsMap[node.id]" class="charts-grid">
-                    <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].cpu" :fixed-max="100" :format-value="pct" />
-                    <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].mem" :fixed-max="100" :format-value="pct" />
-                    <MetricChart :title="t('chartNetTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].net" :format-value="rate" />
-                    <MetricChart :title="t('chartDiskIoTitle', { range: nodeRange(node.id) })" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].io" :format-value="rate" />
-                    <template v-if="adminChartsMap[node.id].swTimestamps.length">
-                      <MetricChart :title="t('chartSanwangLatencyTitle')" :timestamps="adminChartsMap[node.id].swTimestamps" :series="adminChartsMap[node.id].swLatency" :format-value="fmtMs" />
-                      <MetricChart :title="t('chartSanwangLossTitle')" :timestamps="adminChartsMap[node.id].swTimestamps" :series="adminChartsMap[node.id].swLoss" :fixed-max="100" :format-value="fmtLossPct" />
-                    </template>
-                  </div>
-                </div>
               </div>
             </div>
 
@@ -1964,8 +1944,8 @@ onMounted(() => {
                             </div>
 
                             <section v-if="adminChartsMap[node.id]" class="charts-grid">
-                              <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].cpu" :fixed-max="100" :format-value="pct" />
-                              <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].mem" :fixed-max="100" :format-value="pct" />
+                              <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].cpu" :max-cap="100" :format-value="pct" />
+                              <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].mem" :max-cap="100" :format-value="pct" />
                               <MetricChart :title="t('chartNetTitle')" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].net" :format-value="rate" />
                               <MetricChart :title="t('chartDiskIoTitle', { range: nodeRange(node.id) })" :timestamps="adminChartsMap[node.id].timestamps" :series="adminChartsMap[node.id].io" :format-value="rate" />
                               <MetricChart
@@ -2356,5 +2336,117 @@ onMounted(() => {
         </div>
       </section>
     </div>
+
+    <NodeDrawer
+      :open="!!adminDrawerNode"
+      :has-prev="adminDrawerHasPrev"
+      :has-next="adminDrawerHasNext"
+      :aria-label="adminDrawerNode?.metadata.name || adminDrawerNode?.id"
+      @close="closeAdminDrawer"
+      @prev="prevAdminDrawerNode"
+      @next="nextAdminDrawerNode"
+    >
+      <template #header>
+        <template v-if="adminDrawerNode">
+          <strong>
+            <i class="status-dot" :class="adminDrawerNode.status === 'suspected' ? 'is-suspected' : online(adminDrawerNode) ? 'is-online' : 'is-offline'"></i>
+            {{ adminDrawerNode.metadata.name || adminDrawerNode.telemetry?.hostname || adminDrawerNode.id }}
+          </strong>
+          <small>
+            {{
+              [
+                nodeStatusLabel(adminDrawerNode),
+                adminDrawerNode.metadata.region || adminDrawerNode.telemetry?.os_name || '',
+                adminDrawerNode.metadata.provider || '',
+                adminDrawerNode.telemetry?.agent_version ? t('agentVerLabel', { ver: adminDrawerNode.telemetry.agent_version }) : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            }}
+          </small>
+        </template>
+      </template>
+
+      <template v-if="adminDrawerNode">
+        <div class="metric-2x2">
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('colCpu') }}</span><b>{{ adminDrawerNode.telemetry ? `${adminDrawerNode.telemetry.cpu_percent.toFixed(1)}%` : '—' }}</b></div>
+            <div class="m-bar cpu"><i :style="{ width: `${Math.min(100, adminDrawerNode.telemetry?.cpu_percent ?? 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ adminDrawerNode.telemetry?.load_avg ? `${t('colLoad')} ${adminDrawerNode.telemetry.load_avg[0].toFixed(2)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('colMemory') }}</span><b>{{ adminDrawerNode.telemetry?.memory_total_bytes ? `${((adminDrawerNode.telemetry.memory_used_bytes / adminDrawerNode.telemetry.memory_total_bytes) * 100).toFixed(0)}%` : '—' }}</b></div>
+            <div class="m-bar mem"><i :style="{ width: `${Math.min(100, adminDrawerNode.telemetry?.memory_total_bytes ? (adminDrawerNode.telemetry.memory_used_bytes / adminDrawerNode.telemetry.memory_total_bytes) * 100 : 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ adminDrawerNode.telemetry?.memory_total_bytes ? `${bytes(adminDrawerNode.telemetry.memory_used_bytes)}/${bytes(adminDrawerNode.telemetry.memory_total_bytes)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('colStorage') }}</span><b>{{ adminDrawerNode.telemetry?.disk_total_bytes ? `${((adminDrawerNode.telemetry.disk_used_bytes / adminDrawerNode.telemetry.disk_total_bytes) * 100).toFixed(0)}%` : '—' }}</b></div>
+            <div class="m-bar disk"><i :style="{ width: `${Math.min(100, adminDrawerNode.telemetry?.disk_total_bytes ? (adminDrawerNode.telemetry.disk_used_bytes / adminDrawerNode.telemetry.disk_total_bytes) * 100 : 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ adminDrawerNode.telemetry?.disk_total_bytes ? `${bytes(adminDrawerNode.telemetry.disk_used_bytes)}/${bytes(adminDrawerNode.telemetry.disk_total_bytes)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('colTraffic') }}</span><b>{{ bytes(effectiveUsedBytes(adminDrawerNode)) }}</b></div>
+            <div class="m-bar net"><i :style="{ width: `${Math.min(100, trafficPercent(adminDrawerNode) ?? (effectiveUsedBytes(adminDrawerNode) ? 35 : 0))}%` }"></i></div>
+            <div class="m-tile-sub">{{ adminDrawerNode.telemetry ? `↑ ${rate(adminDrawerNode.telemetry.network_tx_bps ?? 0)} ↓ ${rate(adminDrawerNode.telemetry.network_rx_bps ?? 0)}` : '—' }}</div>
+          </div>
+        </div>
+
+        <div v-if="adminDrawerNode.telemetry?.sanwang" class="nc-carriers" style="border-top: 0; padding-top: 0; margin-top: 0">
+          <div class="nc-carriers-head">
+            <small class="sw-city-tag">{{ t('statusDirection') }}</small>
+            <span class="sw-seg-inline" role="group">
+              <button type="button" :class="{ active: nodeSwVer(adminDrawerNode) === 'v4' }" @click.stop="switchNodeSwVer(adminDrawerNode, 'v4')">{{ t('swShortV4') }}</button>
+              <button type="button" :class="{ active: nodeSwVer(adminDrawerNode) === 'v6' }" :disabled="!nodeHasSanwangV6(adminDrawerNode)" @click.stop="switchNodeSwVer(adminDrawerNode, 'v6')">{{ t('swShortV6') }}</button>
+            </span>
+          </div>
+          <div class="sw-rows">
+            <div
+              v-for="row in [
+                { k: 'ct', label: t('carrierCt'), stat: nodeSwVer(adminDrawerNode) === 'v6' ? adminDrawerNode.telemetry.sanwang.ct_v6 : adminDrawerNode.telemetry.sanwang.ct, spKey: nodeSwVer(adminDrawerNode) === 'v6' ? 'ct_v6' : 'ct' },
+                { k: 'cu', label: t('carrierCu'), stat: nodeSwVer(adminDrawerNode) === 'v6' ? adminDrawerNode.telemetry.sanwang.cu_v6 : adminDrawerNode.telemetry.sanwang.cu, spKey: nodeSwVer(adminDrawerNode) === 'v6' ? 'cu_v6' : 'cu' },
+                { k: 'cm', label: t('carrierCm'), stat: nodeSwVer(adminDrawerNode) === 'v6' ? adminDrawerNode.telemetry.sanwang.cm_v6 : adminDrawerNode.telemetry.sanwang.cm, spKey: nodeSwVer(adminDrawerNode) === 'v6' ? 'cm_v6' : 'cm' },
+              ]"
+              :key="'adrw-sw-' + row.k + '-' + nodeSwVer(adminDrawerNode)"
+              class="sw-row-item"
+            >
+              <span class="sw-row-label">
+                <b>{{ row.label }}</b>
+                <small class="sw-row-city">· {{ formatAdminCarrierCity(adminDrawerNode, row.spKey) }}</small>
+              </span>
+              <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
+                <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                <path
+                  v-if="buildCarrierSparkAreaPath(adminDrawerNode.sanwang_sparklines?.[row.spKey], 88, 18)"
+                  :d="buildCarrierSparkAreaPath(adminDrawerNode.sanwang_sparklines?.[row.spKey], 88, 18)"
+                  class="sw-spark-area"
+                />
+                <path
+                  v-if="buildCarrierSparkPath(adminDrawerNode.sanwang_sparklines?.[row.spKey], 88, 18)"
+                  :d="buildCarrierSparkPath(adminDrawerNode.sanwang_sparklines?.[row.spKey], 88, 18)"
+                  class="sw-spark-line"
+                />
+              </svg>
+              <b class="sw-row-ms">{{ row.stat?.avg_ms != null ? `${Math.round(row.stat.avg_ms)}ms` : '—' }}</b>
+              <span class="sw-row-loss">{{ row.stat ? `${Math.round(row.stat.loss_percent)}%` : '—' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="range-bar">
+          <button v-for="r in (['1h', '6h', '24h', '7d', '30d'] as const)" :key="r" type="button" class="nav-pill" :class="{ active: nodeRange(adminDrawerNode.id) === r }" @click="loadAdminNodeMetrics(adminDrawerNode.id, r)">{{ r }}</button>
+        </div>
+
+        <div v-if="adminChartsMap[adminDrawerNode.id]" class="drawer-charts-grid">
+          <MetricChart :title="t('chartCpuTitle')" :timestamps="adminChartsMap[adminDrawerNode.id].timestamps" :series="adminChartsMap[adminDrawerNode.id].cpu" :max-cap="100" :format-value="pct" />
+          <MetricChart :title="t('chartMemTitle')" :timestamps="adminChartsMap[adminDrawerNode.id].timestamps" :series="adminChartsMap[adminDrawerNode.id].mem" :max-cap="100" :format-value="pct" />
+          <MetricChart :title="t('chartNetTitle')" :timestamps="adminChartsMap[adminDrawerNode.id].timestamps" :series="adminChartsMap[adminDrawerNode.id].net" :format-value="rate" />
+          <MetricChart :title="t('chartDiskIoTitle', { range: nodeRange(adminDrawerNode.id) })" :timestamps="adminChartsMap[adminDrawerNode.id].timestamps" :series="adminChartsMap[adminDrawerNode.id].io" :format-value="rate" />
+          <template v-if="adminChartsMap[adminDrawerNode.id].swTimestamps.length">
+            <MetricChart :title="t('chartSanwangLatencyTitle')" :timestamps="adminChartsMap[adminDrawerNode.id].swTimestamps" :series="adminChartsMap[adminDrawerNode.id].swLatency" :format-value="fmtMs" />
+            <MetricChart :title="t('chartSanwangLossTitle')" :timestamps="adminChartsMap[adminDrawerNode.id].swTimestamps" :series="adminChartsMap[adminDrawerNode.id].swLoss" :fixed-max="100" :format-value="fmtLossPct" />
+          </template>
+        </div>
+      </template>
+    </NodeDrawer>
   </main>
 </template>

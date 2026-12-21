@@ -20,6 +20,7 @@ import {
   type SanwangIpVer,
 } from '../sanwangPref'
 import MetricChart from './MetricChart.vue'
+import NodeDrawer from './NodeDrawer.vue'
 import { appearanceConfig } from '../appearance'
 import { alignSanwangSeries, buildCarrierSparkAreaPath, buildCarrierSparkPath } from '../chartData'
 import AnimatedNumber from './AnimatedNumber.vue'
@@ -466,42 +467,51 @@ async function loadHistory(id: string, range = ranges.value[id] ?? '24h') {
     ['metrics', 'sanwang'].map(async (kind) => {
       const r = await fetch(path + '/' + kind + '?range=' + range)
       const body = r.ok ? await r.json() : null
-      if (!expandedIds.value.has(id) || generations.get(id) !== generation) return
+      if (generations.get(id) !== generation) return
       if (kind === 'metrics') resources.value[id] = body?.points ?? []
       else sanwangHistory.value[id] = body
     }),
   )
 }
 
+const drawerNodeId = ref<string | null>(null)
+const drawerNode = computed(() =>
+  drawerNodeId.value ? sortedNodes.value.find((n) => n.id === drawerNodeId.value) ?? null : null,
+)
+const drawerIndex = computed(() =>
+  drawerNodeId.value ? sortedNodes.value.findIndex((n) => n.id === drawerNodeId.value) : -1,
+)
+const drawerHasPrev = computed(() => drawerIndex.value > 0)
+const drawerHasNext = computed(() => drawerIndex.value >= 0 && drawerIndex.value < sortedNodes.value.length - 1)
+
+function syncNodeQueryParam(id: string | null) {
+  const url = new URL(window.location.href)
+  if (id) url.searchParams.set('node', id)
+  else url.searchParams.delete('node')
+  window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+}
+
+function openDrawer(id: string) {
+  drawerNodeId.value = id
+  syncNodeQueryParam(id)
+  void loadHistory(id)
+}
+
+function closeDrawer() {
+  drawerNodeId.value = null
+  syncNodeQueryParam(null)
+}
+
+function prevDrawerNode() {
+  if (drawerHasPrev.value) openDrawer(sortedNodes.value[drawerIndex.value - 1].id)
+}
+
+function nextDrawerNode() {
+  if (drawerHasNext.value) openDrawer(sortedNodes.value[drawerIndex.value + 1].id)
+}
+
 function toggleExpand(id: string) {
-  const next = new Set(expandedIds.value)
-  if (next.has(id)) {
-    next.delete(id)
-    expandedIds.value = next
-    persistExpanded()
-  } else {
-    next.add(id)
-    expandedIds.value = next
-    persistExpanded()
-    void loadHistory(id)
-  }
-}
-
-function expandAllNodes() {
-  const next = new Set(expandedIds.value)
-  for (const n of sortedNodes.value) {
-    if (!next.has(n.id)) {
-      next.add(n.id)
-      void loadHistory(n.id)
-    }
-  }
-  expandedIds.value = next
-  persistExpanded()
-}
-
-function collapseAllNodes() {
-  expandedIds.value = new Set()
-  persistExpanded()
+  openDrawer(id)
 }
 
 function latencyClass(ms: number | null | undefined): string {
@@ -637,25 +647,12 @@ async function load() {
         delete sanwangHistory.value[id]
       }
     }
-    if (localStorage.getItem(EXPAND_STORAGE_KEY) === null && vis.value.default_expand_nodes) {
-      expandedIds.value = new Set(next.nodes.map((n) => n.id))
-    }
-    let deepTarget: string | null = null
     const deepId = new URLSearchParams(window.location.search).get('node')
-    if (deepId && next.nodes.some((n) => n.id === deepId) && !expandedIds.value.has(deepId)) {
-      const s = new Set(expandedIds.value)
-      s.add(deepId)
-      expandedIds.value = s
-      persistExpanded()
-      deepTarget = deepId
-    }
-    for (const id of Array.from(expandedIds.value)) {
-      if (next.nodes.some((n) => n.id === id)) void loadHistory(id)
-    }
-    if (deepTarget) {
-      void nextTick(() => {
-        document.getElementById('node-row-' + deepTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      })
+    if (deepId && next.nodes.some((n) => n.id === deepId) && drawerNodeId.value !== deepId) {
+      drawerNodeId.value = deepId
+      void loadHistory(deepId)
+    } else if (drawerNodeId.value && next.nodes.some((n) => n.id === drawerNodeId.value)) {
+      void loadHistory(drawerNodeId.value)
     }
   } catch (e) {
     error.value = formatError(props.lang, e, 'statusLoadFailed')
@@ -799,8 +796,6 @@ onUnmounted(() => {
               :placeholder="t('statusSearchPh')"
             />
             <nav>
-              <button @click="expandAllNodes">{{ t('expandAllBtn') }}</button>
-              <button @click="collapseAllNodes">{{ t('collapseAllBtn') }}</button>
               <button :aria-pressed="allNodesOnV4" @click="switchAllNodesVer('v4')">{{ t('swAllV4Btn') }}</button>
               <button :aria-pressed="allNodesOnV6" @click="switchAllNodesVer('v6')">{{ t('swAllV6Btn') }}</button>
             </nav>
@@ -818,13 +813,16 @@ onUnmounted(() => {
               :id="'node-card-' + n.id"
               :key="'card-' + n.id"
               class="node-card-wrap"
-              :class="{ 'is-expanded': expandedIds.has(n.id) }"
               :style="{ '--stagger': Math.min(idx, 7) }"
             >
               <article
                 class="node-glass-card"
                 :class="{ 'is-offline-card': n.status !== 'online' }"
-                @click="toggleExpand(n.id)"
+                role="button"
+                tabindex="0"
+                @click="openDrawer(n.id)"
+                @keydown.enter.self="openDrawer(n.id)"
+                @keydown.space.self.prevent="openDrawer(n.id)"
               >
                 <div class="nc-head">
                   <div class="nc-title">
@@ -943,36 +941,6 @@ onUnmounted(() => {
                   </div>
                 </div>
               </article>
-
-              <!-- Inline 2-Column Expanded Detail Panel below Card -->
-              <div v-if="expandedIds.has(n.id)" class="panel panel-body" style="margin-top: 8px">
-                <div class="admin-expand-bar" style="margin-bottom: 10px">
-                  <nav class="range-picker">
-                    <button
-                      v-for="range in ['1h', '6h', '24h', '7d', '30d']"
-                      :key="range"
-                      :aria-pressed="(ranges[n.id] || '24h') === range"
-                      @click="loadHistory(n.id, range)"
-                    >
-                      {{ range }}
-                    </button>
-                  </nav>
-                  <span v-if="n.sanwang" class="sw-seg-inline" role="group">
-                    <button type="button" :class="{ active: nodeVer(n) === 'v4' }" @click="switchNodeVer(n, 'v4')">{{ t('swShortV4') }}</button>
-                    <button type="button" :class="{ active: nodeVer(n) === 'v6' }" :disabled="!nodeHasV6(n)" @click="switchNodeVer(n, 'v6')">{{ t('swShortV6') }}</button>
-                  </span>
-                </div>
-                <div v-if="charts[n.id]" class="histories">
-                  <MetricChart :title="t('statusCpuChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[0]]" :fixed-max="100" :format-value="fmtPctVal" />
-                  <MetricChart :title="t('statusRamChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="[charts[n.id].usage[1]]" :fixed-max="100" :format-value="fmtPctVal" />
-                  <MetricChart :title="t('statusNetworkChart', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="charts[n.id].rates" :format-value="(v) => fmtRate(v, true)" />
-                  <MetricChart :title="t('chartDiskIoTitle', { range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].times" :series="charts[n.id].io" :format-value="(v) => fmtRate(v, true)" />
-                  <template v-if="n.sanwang && charts[n.id].carriers.timestamps.length">
-                    <MetricChart :title="t('statusLatencyChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].carriers.timestamps" :series="charts[n.id].carriers.latencySeries" :format-value="fmtMsVal" />
-                    <MetricChart :title="t('statusLossChartCity', { city: activeSanwangCityLabel, range: ranges[n.id] || '24h' })" :timestamps="charts[n.id].carriers.timestamps" :series="charts[n.id].carriers.lossSeries" :fixed-max="100" :format-value="fmtPctVal" />
-                  </template>
-                </div>
-              </div>
             </div>
           </div>
 
@@ -1325,5 +1293,126 @@ onUnmounted(() => {
       <button @click="load">{{ t('refresh') }}</button
       ><a href="/">{{ t('adminPortal') }}</a>
     </nav>
+
+    <NodeDrawer
+      :open="!!drawerNode"
+      :has-prev="drawerHasPrev"
+      :has-next="drawerHasNext"
+      :aria-label="drawerNode?.name"
+      @close="closeDrawer"
+      @prev="prevDrawerNode"
+      @next="nextDrawerNode"
+    >
+      <template #header>
+        <template v-if="drawerNode">
+          <strong>
+            <i class="status-dot" :class="statusDotClass(drawerNode.status)"></i>
+            {{ drawerNode.name }}
+          </strong>
+          <small>
+            {{
+              [
+                statusText(drawerNode.status),
+                vis.show_region ? drawerNode.region : '',
+                vis.show_provider ? drawerNode.provider : '',
+                drawerNode.uptime_seconds != null ? `${t('statusUpPrefix')} ${fmtUptime(drawerNode.uptime_seconds, true)}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            }}
+          </small>
+        </template>
+      </template>
+
+      <template v-if="drawerNode">
+        <div class="metric-2x2">
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('colCpu') }}</span><b>{{ percent(drawerNode.cpu_percent) }}</b></div>
+            <div class="m-bar cpu" :class="barLevel(drawerNode.cpu_percent)"><i :style="{ width: `${Math.min(100, drawerNode.cpu_percent ?? 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ drawerNode.load_avg ? `${t('colLoad')} ${drawerNode.load_avg[0].toFixed(2)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('statusRam') }}</span><b>{{ percent(drawerNode.mem_percent) }}</b></div>
+            <div class="m-bar mem" :class="barLevel(drawerNode.mem_percent)"><i :style="{ width: `${Math.min(100, drawerNode.mem_percent ?? 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ drawerNode.mem_total_bytes ? `${fmtBytes(drawerNode.mem_used_bytes, true)}/${fmtBytes(drawerNode.mem_total_bytes, true)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('statusDisk') }}</span><b>{{ percent(drawerNode.disk_percent) }}</b></div>
+            <div class="m-bar disk" :class="barLevel(drawerNode.disk_percent, false, thresholds.disk_warn_percent, thresholds.disk_danger_percent)"><i :style="{ width: `${Math.min(100, drawerNode.disk_percent ?? 0)}%` }"></i></div>
+            <div class="m-tile-sub">{{ drawerNode.disk_total_bytes ? `${fmtBytes(drawerNode.disk_used_bytes, true)}/${fmtBytes(drawerNode.disk_total_bytes, true)}` : '—' }}</div>
+          </div>
+          <div class="m-tile">
+            <div class="m-tile-head"><span>{{ t('statusMonthlyShort') }}</span><b>{{ fmtBytes(drawerNode.monthly_traffic?.total_bytes, true) }}</b></div>
+            <div class="m-bar net"><i :style="{ width: `${Math.min(100, trafficPct(drawerNode.monthly_traffic) ?? (drawerNode.monthly_traffic?.total_bytes ? 35 : 0))}%` }"></i></div>
+            <div class="m-tile-sub">{{ `↑ ${fmtRate(drawerNode.network_tx_bps, true)} ↓ ${fmtRate(drawerNode.network_rx_bps, true)}` }}</div>
+          </div>
+        </div>
+
+        <div v-if="vis.show_sanwang && drawerNode.sanwang" class="nc-carriers" style="border-top: 0; padding-top: 0; margin-top: 0">
+          <div class="nc-carriers-head">
+            <small class="sw-city-tag">{{ `${t('statusDirection')} · ${activeSanwangCityLabel} · ${activeSanwangMode}` }}</small>
+            <span class="sw-seg-inline" role="group">
+              <button type="button" :class="{ active: nodeVer(drawerNode) === 'v4' }" @click.stop="switchNodeVer(drawerNode, 'v4')">{{ t('swShortV4') }}</button>
+              <button type="button" :class="{ active: nodeVer(drawerNode) === 'v6' }" :disabled="!nodeHasV6(drawerNode)" @click.stop="switchNodeVer(drawerNode, 'v6')">{{ t('swShortV6') }}</button>
+            </span>
+          </div>
+          <div class="sw-rows">
+            <div v-for="key in carriers" :key="'drw-sw-' + key + '-' + nodeVer(drawerNode)" class="sw-row-item">
+              <span class="sw-row-label">
+                <b>{{ carrierName(key) }}</b>
+                <small class="sw-row-city">· {{ activeCarrier(drawerNode, key)?.city || t('carrierCustomCity') }}</small>
+              </span>
+              <svg class="sw-row-spark" viewBox="0 0 88 18" preserveAspectRatio="none" aria-hidden="true">
+                <line x1="0" y1="9" x2="88" y2="9" class="sw-spark-base" />
+                <path
+                  v-if="buildCarrierSparkAreaPath(activeCarrier(drawerNode, key)?.sparkline, 88, 18)"
+                  :d="buildCarrierSparkAreaPath(activeCarrier(drawerNode, key)?.sparkline, 88, 18)"
+                  class="sw-spark-area"
+                  :class="latencyClass(activeCarrier(drawerNode, key)?.avg_ms)"
+                />
+                <path
+                  v-if="buildCarrierSparkPath(activeCarrier(drawerNode, key)?.sparkline, 88, 18)"
+                  :d="buildCarrierSparkPath(activeCarrier(drawerNode, key)?.sparkline, 88, 18)"
+                  class="sw-spark-line"
+                  :class="latencyClass(activeCarrier(drawerNode, key)?.avg_ms)"
+                />
+              </svg>
+              <template v-if="activeCarrier(drawerNode, key)">
+                <b class="sw-row-ms" :class="latencyClass(activeCarrier(drawerNode, key)?.avg_ms)">{{ fmtLatency(activeCarrier(drawerNode, key)?.avg_ms) }}</b>
+                <span class="sw-row-loss" :class="lossClass(activeCarrier(drawerNode, key)?.rolling_loss_5m_percent ?? activeCarrier(drawerNode, key)?.loss_percent)">
+                  {{ fmtLoss(activeCarrier(drawerNode, key)?.loss_percent) }}
+                </span>
+              </template>
+              <template v-else>
+                <b class="sw-row-ms">—</b>
+                <span class="sw-row-loss">—</span>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <nav class="range-picker">
+          <button
+            v-for="range in ['1h', '6h', '24h', '7d', '30d']"
+            :key="range"
+            :aria-pressed="(ranges[drawerNode.id] || '24h') === range"
+            @click="loadHistory(drawerNode.id, range)"
+          >
+            {{ range }}
+          </button>
+        </nav>
+
+        <div v-if="charts[drawerNode.id]" class="drawer-charts-grid">
+          <MetricChart :title="t('statusCpuChart', { range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].times" :series="[charts[drawerNode.id].usage[0]]" :max-cap="100" :format-value="fmtPctVal" />
+          <MetricChart :title="t('statusRamChart', { range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].times" :series="[charts[drawerNode.id].usage[1]]" :max-cap="100" :format-value="fmtPctVal" />
+          <MetricChart :title="t('statusNetworkChart', { range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].times" :series="charts[drawerNode.id].rates" :format-value="(v) => fmtRate(v, true)" />
+          <MetricChart :title="t('chartDiskIoTitle', { range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].times" :series="charts[drawerNode.id].io" :format-value="(v) => fmtRate(v, true)" />
+          <template v-if="drawerNode.sanwang && charts[drawerNode.id].carriers.timestamps.length">
+            <MetricChart :title="t('statusLatencyChartCity', { city: activeSanwangCityLabel, range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].carriers.timestamps" :series="charts[drawerNode.id].carriers.latencySeries" :format-value="fmtMsVal" />
+            <MetricChart :title="t('statusLossChartCity', { city: activeSanwangCityLabel, range: ranges[drawerNode.id] || '24h' })" :timestamps="charts[drawerNode.id].carriers.timestamps" :series="charts[drawerNode.id].carriers.lossSeries" :fixed-max="100" :format-value="fmtPctVal" />
+          </template>
+        </div>
+      </template>
+    </NodeDrawer>
   </main>
 </template>

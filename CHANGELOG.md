@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2 - 2026-12-22
+- Right-Side Node Detail Drawer & Mobile Bottom Sheet (`详情改右侧抽屉 / 手机底部 sheet，零后端改动`):
+  - Add reusable `NodeDrawer.vue` (`min(640px, 92vw)` frosted-glass slide-in on desktop, `90dvh` bottom sheet on mobile, `240ms` transform transition respecting `prefers-reduced-motion`).
+  - Support scrim click, `ESC`, close button, full keyboard focus trap with return focus to triggering card, Prev/Next node switching without closing, and `?node=<id>` deep-link sync.
+  - Remove inline card expand/collapse logic and `全部展开 / 全部收起` buttons on both `/status` and Admin so the card grid never stretches or reflows; `v4/v6` toggle stops propagation cleanly.
+  - Drawer contains 2×2 metric tiles, 3-row carrier sparklines (`v4/v6` independent), `1h/6h/24h/7d/30d` range picker, and 2-column charts (`1-col` mobile) capped at `<= 200px` height.
+- Auto-Scaling Chart Y-Axis (`图表 Y 轴自动缩放，告别 0-100% 大片空白`):
+  - Add `maxCap` prop in `MetricChart.vue` so CPU/Memory/Network/Disk/Latency auto-scale to **`max * 1.2`** (20% headroom, capped at `100%` for percentages) with real tick values.
+
 ## 1.1.1 - 2026-12-21
 - UI Craft & Micro-Interaction Polish (`仅前端视觉与交互，零后端/API 改动`):
   - **5-level typographic hierarchy & rhythmic spacing** (inspired by `allo.joshpuckett.me`): `20px` brand, `28–30px` semibold `tabular-nums` KPI big numbers, `15px` node names, `13.5px` metric values, `11.5px` muted captions; `32px` section rhythm vs `12–16px` intra-card spacing.
