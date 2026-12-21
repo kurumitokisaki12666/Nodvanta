@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.9 - 2026-12-21
+- Expanded Card Layout Redesign (`卡片展开态重构，消除拉伸留白与居中漂浮`):
+  - Fix `.nc-carriers` alignment (`align-items: stretch; width: 100%`) so 3-row carrier sparklines never shrink and float centered inside wide cards.
+  - On desktop (`>= 960px`), an expanded node card switches to a compact 4-column metric bar + 3-column horizontal carrier sparkline strip seamlessly docked to the 2-column charts panel beneath (`border-radius` & `border-top` unified), with `grid-auto-flow: dense` eliminating orphan gaps in the card grid.
+
 ## 1.0.8 - 2026-12-21
 - Frosted Glassmorphism Polish & Built-in HD Anime Wallpaper Gallery (`毛玻璃质感补完与内置高清图库`):
   - Add 6 embedded original 1920×1080 dark anime-scenery wallpapers (`crimson-clockwork`, `midnight-shrine`, `tokyo-rain`, `sakura-eclipse`, `starlit-observatory`, `obsidian-aurora`, OFF by default) plus local `NODVANTA_WALLPAPERS_DIR` (`wallpapers/`) auto-scan framework (`GET /api/v1/wallpapers`, `GET /api/v1/wallpapers/local/{filename}`) with strict path-traversal & real-image validation.
