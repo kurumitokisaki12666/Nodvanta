@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3 - 2026-12-22
+- Searchable Region/City & Provider Combobox Presets (`地区/城市/服务商可搜索下拉预设，支持手填`):
+  - Add `web/src/presets.ts` with 24 pinned common regions + full ISO-3166-1 country/territory list with flags and linked city presets, 44+ common VPS providers (custom entries persisted in `localStorage`), and currency dropdown (`CNY / USD / EUR / JPY / HKD / SGD / GBP`, default `CNY`).
+  - Add reusable `SearchCombobox.vue` in the Add/Edit Server modal; store region as `国家 · 城市`, display flag + city on status cards and admin rows while remaining fully compatible with legacy plain-text values.
+- Rename 「节点」→「服务器」 (`Node` → `Server`):
+  - Update all UI strings in `web/src/i18n.ts` (including audit log display translations) without changing any API endpoints, DB columns, or code identifiers.
+- Solid Opaque Modals (`全站弹窗实底不透明`):
+  - Switch `.modal`, `.modal-card`, and `.modal-actions` to opaque `var(--surface-solid)`, deepen `.modal-backdrop` with blur, and style `.modal select` with high-contrast backgrounds.
+
 ## 1.1.2 - 2026-12-22
 - Right-Side Node Detail Drawer & Mobile Bottom Sheet (`详情改右侧抽屉 / 手机底部 sheet，零后端改动`):
   - Add reusable `NodeDrawer.vue` (`min(640px, 92vw)` frosted-glass slide-in on desktop, `90dvh` bottom sheet on mobile, `240ms` transform transition respecting `prefers-reduced-motion`).

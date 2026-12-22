@@ -3,6 +3,18 @@ import {applyTheme,builtins,packs,loadThemes} from "./themes"
 import { computed, nextTick, onMounted, ref } from 'vue'
 import MetricChart from './components/MetricChart.vue'
 import NodeDrawer from './components/NodeDrawer.vue'
+import SearchCombobox, { type ComboOption } from './components/SearchCombobox.vue'
+import {
+  CURRENCY_PRESETS,
+  DEFAULT_CURRENCY,
+  REGION_PRESETS,
+  findRegionPreset,
+  formatRegionDisplay,
+  formatRegionValue,
+  getAllProviderOptions,
+  parseRegionValue,
+  rememberCustomProvider,
+} from './presets'
 import AlertsPanel from './components/AlertsPanel.vue'
 import ChecksPanel from './components/ChecksPanel.vue'
 import PublicStatusView from './components/PublicStatusView.vue'
@@ -890,10 +902,67 @@ function switchTab(next: Tab) {
   }
 }
 
+const regionCountry = ref('')
+const regionCity = ref('')
+const providerVersion = ref(0)
+
+const countryOptions = computed<ComboOption[]>(() =>
+  REGION_PRESETS.map((r) => ({
+    value: r.zh,
+    label: `${r.flag} ${r.zh}`,
+    sub: r.en,
+    keywords: `${r.code} ${r.en} ${r.zh}`,
+  })),
+)
+
+const cityOptions = computed<ComboOption[]>(() => {
+  const preset = findRegionPreset(regionCountry.value)
+  if (!preset || !preset.cities?.length) return []
+  return preset.cities.map((c) => ({
+    value: c.zh,
+    label: c.zh,
+    sub: c.en,
+    keywords: `${c.en} ${c.zh}`,
+  }))
+})
+
+const providerOptions = computed<ComboOption[]>(() => {
+  // Depend on providerVersion so newly saved custom providers appear immediately next time
+  void providerVersion.value
+  return getAllProviderOptions().map((p) => ({
+    value: p,
+    label: p,
+  }))
+})
+
+const currencyOptions = computed<string[]>(() => {
+  const cur = (metadata.value.currency || '').trim().toUpperCase()
+  const base = [...CURRENCY_PRESETS] as string[]
+  if (cur && !base.includes(cur)) base.unshift(cur)
+  return base
+})
+
+function onCountrySelect(opt: ComboOption) {
+  regionCountry.value = opt.value
+  const preset = findRegionPreset(opt.value)
+  if (preset && preset.cities && preset.cities.length === 1) {
+    regionCity.value = preset.cities[0].zh
+  } else if (preset && regionCity.value) {
+    const ok = preset.cities?.some((c) => c.zh === regionCity.value)
+    if (!ok) regionCity.value = ''
+  }
+}
+
+function fmtRegion(raw: string | null | undefined, compact = true): string {
+  return formatRegionDisplay(raw, compact)
+}
+
 function openCreateNode() {
   editingId.value = null
   nodeId.value = ''
-  metadata.value = emptyMeta()
+  metadata.value = { ...emptyMeta(), currency: DEFAULT_CURRENCY }
+  regionCountry.value = ''
+  regionCity.value = ''
   tagsText.value = ''
   quotaValue.value = null
   quotaUnit.value = 'GB'
@@ -904,6 +973,7 @@ function openCreateNode() {
   calTxVal.value = null
   calDirty.value = false
   maintenanceLocal.value = ''
+  providerVersion.value++
   creating.value = true
 }
 
@@ -917,8 +987,11 @@ async function createNode() {
   error.value = ''
   const quotaBytes = quotaValue.value && quotaValue.value > 0 ? toBytesUnit(quotaValue.value, quotaUnit.value) : null
   const maintIso = maintenanceLocal.value ? new Date(maintenanceLocal.value).toISOString() : null
+  const composedRegion = formatRegionValue(regionCountry.value, regionCity.value)
   const payload = {
     ...metadata.value,
+    region: composedRegion,
+    currency: (metadata.value.currency || DEFAULT_CURRENCY).trim().toUpperCase(),
     billing_cycle: normalizeCycle(metadata.value.billing_cycle),
     traffic_quota_bytes: quotaBytes,
     traffic_mode: metadata.value.traffic_mode || 'both',
@@ -928,6 +1001,10 @@ async function createNode() {
       .map(tag => tag.trim())
       .filter(Boolean),
     expires_on: metadata.value.expires_on || null,
+  }
+  if (payload.provider.trim()) {
+    rememberCustomProvider(payload.provider)
+    providerVersion.value++
   }
   try {
     const targetId = editingId.value || nodeId.value
@@ -981,10 +1058,15 @@ function editNode(node: Node) {
   metadata.value = {
     ...emptyMeta(),
     ...node.metadata,
+    currency: node.metadata.currency || DEFAULT_CURRENCY,
     billing_cycle: normalizeCycle(node.metadata.billing_cycle),
     traffic_mode: node.metadata.traffic_mode || 'both',
     expires_on: node.metadata.expires_on || null,
   }
+  const parsedRegion = parseRegionValue(node.metadata.region || '')
+  regionCountry.value = parsedRegion.country
+  regionCity.value = parsedRegion.city
+  providerVersion.value++
   tagsText.value = node.metadata.tags.join(', ')
   const qb = node.metadata.traffic_quota_bytes
   if (qb && qb > 0) {
@@ -1555,7 +1637,7 @@ onMounted(() => {
                         {{ node.metadata.name || node.telemetry?.hostname || node.id }}
                       </strong>
                       <small>
-                        {{ [node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet'), node.metadata.provider, nodeIpStackLabel(node), node.metadata.group_name ? `[${node.metadata.group_name}]` : ''].filter(Boolean).join(' · ') }}
+                        {{ [fmtRegion(node.metadata.region) || node.telemetry?.os_name || t('noHeartbeatYet'), node.metadata.provider, nodeIpStackLabel(node), node.metadata.group_name ? `[${node.metadata.group_name}]` : ''].filter(Boolean).join(' · ') }}
                       </small>
                       <div v-if="node.telemetry?.agent_version" class="agent-ver-row" @click.stop>
                         <span class="agent-ver-pill" :class="{ outdated: isAgentOutdated(node) }">
@@ -1712,7 +1794,7 @@ onMounted(() => {
                         <small v-if="nodeIpStackLabel(node)"> · {{ nodeIpStackLabel(node) }}</small>
                         <small v-if="isNodeInMaintenance(node)" class="warn"> · {{ t('inMaintenance') }}</small>
                         <small>
-                          {{ node.metadata.region || node.telemetry?.os_name || t('noHeartbeatYet') }} · {{ node.id }}
+                          {{ fmtRegion(node.metadata.region) || node.telemetry?.os_name || t('noHeartbeatYet') }} · {{ node.id }}
                           <template v-if="node.metadata.group_name"> · [{{ node.metadata.group_name }}]</template>
                         </small>
                         <small v-if="node.telemetry?.sanwang?.available === false && !node.telemetry?.sanwang?.v6_available" class="red">
@@ -2224,10 +2306,47 @@ onMounted(() => {
           <div class="form-grid">
             <label>{{ t('fieldGroup') }}<input v-model="metadata.group_name" maxlength="120" /></label>
             <label>{{ t('fieldTags') }}<input v-model="tagsText" maxlength="512" /></label>
-            <label>{{ t('fieldRegion') }}<input v-model="metadata.region" maxlength="120" /></label>
-            <label>{{ t('fieldProvider') }}<input v-model="metadata.provider" maxlength="120" /></label>
+            <label>
+              {{ t('fieldRegionCountry') }}
+              <SearchCombobox
+                v-model="regionCountry"
+                :options="countryOptions"
+                :placeholder="t('fieldRegionCountryPh')"
+                :custom-label="t('comboUseCustom')"
+                :empty-label="t('comboEmpty')"
+                :aria-label="t('fieldRegionCountry')"
+                @select="onCountrySelect"
+              />
+            </label>
+            <label>
+              {{ t('fieldRegionCity') }}
+              <SearchCombobox
+                v-model="regionCity"
+                :options="cityOptions"
+                :placeholder="t('fieldRegionCityPh')"
+                :custom-label="t('comboUseCustom')"
+                :empty-label="t('comboEmpty')"
+                :aria-label="t('fieldRegionCity')"
+              />
+            </label>
+            <label>
+              {{ t('fieldProvider') }}
+              <SearchCombobox
+                v-model="metadata.provider"
+                :options="providerOptions"
+                :placeholder="t('fieldProviderPh')"
+                :custom-label="t('comboUseCustom')"
+                :empty-label="t('comboEmpty')"
+                :aria-label="t('fieldProvider')"
+              />
+            </label>
             <label>{{ t('fieldPrice') }}<input v-model.number="metadata.price_amount" type="number" min="0" step="0.01" /></label>
-            <label>{{ t('fieldCurrency') }}<input v-model="metadata.currency" maxlength="8" /></label>
+            <label>
+              {{ t('fieldCurrency') }}
+              <select v-model="metadata.currency">
+                <option v-for="cur in currencyOptions" :key="cur" :value="cur">{{ cur }}</option>
+              </select>
+            </label>
             <label>
               {{ t('fieldBillingCycle') }}
               <select v-model="metadata.billing_cycle">
@@ -2356,7 +2475,7 @@ onMounted(() => {
             {{
               [
                 nodeStatusLabel(adminDrawerNode),
-                adminDrawerNode.metadata.region || adminDrawerNode.telemetry?.os_name || '',
+                fmtRegion(adminDrawerNode.metadata.region, false) || adminDrawerNode.telemetry?.os_name || '',
                 adminDrawerNode.metadata.provider || '',
                 adminDrawerNode.telemetry?.agent_version ? t('agentVerLabel', { ver: adminDrawerNode.telemetry.agent_version }) : '',
               ]

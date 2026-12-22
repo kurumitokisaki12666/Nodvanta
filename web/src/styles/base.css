@@ -787,7 +787,8 @@ td small {
   padding: 24px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: var(--surface-solid);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
 }
 
 
@@ -819,12 +820,13 @@ td small {
 .auth-card input,
 .modal input,
 .modal textarea,
+.modal select,
 .sec-form input,
 .sec-form textarea,
 .sec-form select {
   width: 100%;
-  background: var(--input-bg);
-  border: 1px solid var(--border);
+  background: var(--bg-base);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   padding: 8px 10px;
@@ -834,6 +836,7 @@ td small {
 .auth-card input:focus,
 .modal input:focus,
 .modal textarea:focus,
+.modal select:focus,
 .sec-form input:focus,
 .sec-form textarea:focus,
 .sec-form select:focus {
@@ -858,7 +861,9 @@ td small {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.64);
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   overflow: auto;
 }
 
@@ -868,6 +873,7 @@ td small {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: var(--surface-solid);
 }
 
 .modal-scroll {
@@ -881,7 +887,7 @@ td small {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-solid);
 }
 
 .unit-row {
@@ -2027,13 +2033,18 @@ body {
 .sidebar-rail,
 .appearance-card,
 .chart-card,
-.kpi-card,
-.modal-card {
+.kpi-card {
   background: var(--surface);
   backdrop-filter: blur(var(--glass-blur, 18px)) saturate(145%);
   -webkit-backdrop-filter: blur(var(--glass-blur, 18px)) saturate(145%);
   border-color: var(--border);
   box-shadow: var(--glass-highlight, none), var(--glass-shadow, none);
+}
+
+.modal-card {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
 }
 
 .kpi-card {
@@ -2848,4 +2859,114 @@ button.danger:hover:not(:disabled),
   .nd-fade-leave-active .nd-drawer {
     transition: none !important;
   }
+}
+
+/* Searchable Combobox (Region / City / Provider) */
+.combo-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.combo-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.combo-input-row input {
+  padding-right: 28px !important;
+}
+
+.combo-caret {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+}
+
+.combo-caret:hover {
+  color: var(--text-primary);
+}
+
+.combo-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 60;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+  display: grid;
+  gap: 2px;
+}
+
+.combo-option {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.combo-option:hover,
+.combo-option.active {
+  background: var(--surface-hover);
+}
+
+.combo-option.selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.combo-opt-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.combo-opt-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.combo-custom {
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+  padding-top: 8px;
+  color: var(--accent);
+}
+
+.combo-empty {
+  padding: 8px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.modal-note-row {
+  grid-column: 1 / -1;
 }

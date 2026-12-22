@@ -24,6 +24,11 @@ import NodeDrawer from './NodeDrawer.vue'
 import { appearanceConfig } from '../appearance'
 import { alignSanwangSeries, buildCarrierSparkAreaPath, buildCarrierSparkPath } from '../chartData'
 import AnimatedNumber from './AnimatedNumber.vue'
+import { formatRegionDisplay } from '../presets'
+
+function fmtRegion(raw: string | null | undefined, compact = true): string {
+  return formatRegionDisplay(raw, compact)
+}
 
 type PublicTraffic = {
   rx_bytes: number
@@ -833,7 +838,7 @@ onUnmounted(() => {
                     <small>
                       {{
                         [
-                          vis.show_region ? n.region : '',
+                          vis.show_region ? fmtRegion(n.region) : '',
                           vis.show_provider ? n.provider : '',
                           n.group_name,
                           stackBadge(n.ip_stack),
@@ -968,7 +973,7 @@ onUnmounted(() => {
                 >
                 <small>{{
                   [
-                    vis.show_region ? n.region : '',
+                    vis.show_region ? fmtRegion(n.region) : '',
                     vis.show_provider ? n.provider : '',
                     n.group_name,
                     stackBadge(n.ip_stack),
@@ -1114,7 +1119,7 @@ onUnmounted(() => {
                 <div class="facts">
                   <span>{{ n.name }} · {{ statusText(n.status) }}</span>
                   <span>{{
-                    [n.region, n.provider, n.group_name, n.os_name, n.arch, n.kernel]
+                    [fmtRegion(n.region, false), n.provider, n.group_name, n.os_name, n.arch, n.kernel]
                       .filter(Boolean)
                       .join(' · ')
                   }}</span>
@@ -1313,7 +1318,7 @@ onUnmounted(() => {
             {{
               [
                 statusText(drawerNode.status),
-                vis.show_region ? drawerNode.region : '',
+                vis.show_region ? fmtRegion(drawerNode.region, false) : '',
                 vis.show_provider ? drawerNode.provider : '',
                 drawerNode.uptime_seconds != null ? `${t('statusUpPrefix')} ${fmtUptime(drawerNode.uptime_seconds, true)}` : '',
               ]
